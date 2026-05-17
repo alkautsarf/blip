@@ -56,16 +56,34 @@ public enum HookSideEffects {
     /// Plays a sound asynchronously via afplay. Returns immediately;
     /// playback continues in the background process.
     public static func playSound(for event: HookEventName, flags: Flags = .loadFromHome()) {
+        guard !flags.soundDisabled, let sound = soundFile(for: event) else { return }
+        afplay(sound)
+    }
+
+    /// Single-shot bip from a separate bank, used for nested-invocation
+    /// bookends. File: ~/Library/Sounds/blip-bip/bip.wav. Missing file
+    /// -> silent, same convention as the per-event bank.
+    public static func bipSoundFile() -> URL {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Sounds/blip-bip/bip.wav")
+    }
+
+    public static func playBipSound(flags: Flags = .loadFromHome()) {
         guard !flags.soundDisabled else { return }
-        guard let sound = soundFile(for: event),
-              FileManager.default.fileExists(atPath: sound.path) else { return }
+        afplay(bipSoundFile())
+    }
+
+    /// Fire-and-forget afplay. Silently skips missing files so callers
+    /// don't need to pre-check existence. Spawns and returns; playback
+    /// continues in the background process.
+    private static func afplay(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-        process.arguments = [sound.path]
+        process.arguments = [url.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try? process.run()
-        // Don't wait — let it play in the background so the hook returns fast.
     }
 
     /// Path to the notification message file consumed by the user's

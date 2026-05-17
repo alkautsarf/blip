@@ -60,6 +60,23 @@ struct BlipHooksCLI {
         let eventName = (json["hook_event_name"] as? String).flatMap { HookEventName(rawValue: $0) }
         let cwd = (json["cwd"] as? String) ?? ""
 
+        // ── Nested-invocation suppression
+        // Convention: a parent hook script that spawns `claude -p`
+        // exports BLIP_HOOK_SOURCE=<name> first. The child inherits
+        // it, and we suppress every user-facing surface (notch,
+        // statusline, heartbeat, picker) so the meta-session doesn't
+        // pollute the user's actual session. A single bip plays on
+        // SessionStart and Stop to bookend the run.
+        if let source = ProcessInfo.processInfo.environment["BLIP_HOOK_SOURCE"],
+           !source.isEmpty {
+            log("nested hook (source=\(source), event=\(eventName?.rawValue ?? "?")) — bip + passthrough")
+            if eventName == .sessionStart || eventName == .stop {
+                HookSideEffects.playBipSound(flags: flags)
+            }
+            FileHandle.standardOutput.write(stdin)
+            exit(0)
+        }
+
         // ── PreToolUse interception (blocking picker for AskUserQuestion).
         // Handle this FIRST so the picker comes up without waiting on
         // sound / tmux side-effects.

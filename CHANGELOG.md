@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-05-17
+
+### Added
+
+- **Nested-invocation suppression.** When a parent hook script (e.g. a PreToolUse judge) spawns `claude -p` as an LLM sub-agent, every hook event the child fires used to surface in the notch, write the tmux statusline, register a phantom session in the roster, and play the full per-event sound bank. Pollution was audible/visible 5+ times per spawn. New convention: the parent script exports `BLIP_HOOK_SOURCE=<name>` before invoking `claude`; the child inherits it; BlipHooks short-circuits the bridge forward, statusline write, heartbeat, AskUserQuestion picker, and ExitPlanMode peek for the whole sub-run. A single bip plays on the child's `SessionStart` and `Stop` to bookend the sub-run (file: `~/Library/Sounds/blip-bip/bip.wav`, missing-file silent fallback). Future hooks just need to export the same env var to inherit the suppression — no BlipHooks change required.
+
 ## [0.5.0] - 2026-05-12
 
 ### Added
@@ -200,6 +206,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.5.1]: https://github.com/alkautsarf/blip/releases/tag/v0.5.1
 [0.5.0]: https://github.com/alkautsarf/blip/releases/tag/v0.5.0
 [0.4.4]: https://github.com/alkautsarf/blip/releases/tag/v0.4.4
 [0.4.3]: https://github.com/alkautsarf/blip/releases/tag/v0.4.3
