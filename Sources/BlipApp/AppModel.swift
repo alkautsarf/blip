@@ -141,15 +141,41 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Snapshot of all tracked sessions (most recent ping first) for
+    /// All tracked sessions, working ones first, for
     /// rendering the `.sessions` overview. Unlike the stack state,
     /// nothing is filtered — includes finished sessions and working
     /// sessions with no completed turn yet.
     var sessionsOverview: [SessionRegistry.Entry] {
-        sessions.entries.sorted { $0.lastPing > $1.lastPing }
+        SessionRegistry.overviewOrder(sessions.entries, activeIds: sessions.activeIds, rank: sessionsRank)
     }
 
-    @Published var focusedSessionIndex: Int = 0
+    /// Row order by recency, frozen when the overview opens. Tool calls
+    /// refresh `lastPing` constantly, so a live recency sort would keep
+    /// shuffling rows under the user; this way a row only moves when
+    /// its session starts or stops working.
+    private var sessionsRank: [String: Int] = [:]
+
+    /// The focused row, by `rowKey` so the focus stays on its session
+    /// when the order changes.
+    @Published private var focusedSessionKey: String?
+    private var focusedSessionPosition: Int = 0
+
+    func focusedSessionIndex(in list: [SessionRegistry.Entry]) -> Int {
+        list.firstIndex { $0.rowKey == focusedSessionKey } ?? 0
+    }
+
+    /// Call after a reconcile: if the focused session is gone, focus
+    /// its neighbour instead of whichever row is on top.
+    func refreshSessionFocus() {
+        guard state == .sessions else { return }
+        let list = sessionsOverview
+        if let idx = list.firstIndex(where: { $0.rowKey == focusedSessionKey }) {
+            focusedSessionPosition = idx
+        } else if !list.isEmpty {
+            focusedSessionPosition = min(focusedSessionPosition, list.count - 1)
+            focusedSessionKey = list[focusedSessionPosition].rowKey
+        }
+    }
     var hidesClosedSurfaceChrome: Bool { state == .dormant }
     var hasClosedPresence: Bool { !hidesClosedSurfaceChrome }
     var requiresAttention: Bool { state == .question }
@@ -264,9 +290,10 @@ final class AppModel: ObservableObject {
             stackSnapshot = []
             lastSessionId = only.id
             lastCwd = only.cwd
+            lastTmuxPane = only.tmuxPane
             lastTranscriptPath = only.transcriptPath
             lastTurnText = only.lastTurnText
-            sessionTag = Self.composeSessionTag(cwd: only.cwd)
+            sessionTag = only.sessionTag
             resetPreviewScroll()
             state = .preview
         } else {
@@ -297,9 +324,12 @@ final class AppModel: ObservableObject {
             // know paragraph counts here.
             previewScrollAnchor = max(0, previewScrollAnchor + delta)
         case .sessions:
-            let n = sessionsOverview.count
+            let list = sessionsOverview
+            let n = list.count
             guard n > 0 else { return }
-            focusedSessionIndex = ((focusedSessionIndex + delta) % n + n) % n
+            let next = ((focusedSessionIndex(in: list) + delta) % n + n) % n
+            focusedSessionKey = list[next].rowKey
+            focusedSessionPosition = next
         default:
             let n = displayedOptions.count
             guard n > 0 else { return }
@@ -314,8 +344,13 @@ final class AppModel: ObservableObject {
             hardDismiss()
             return
         }
-        guard !sessionsOverview.isEmpty else { return }
-        focusedSessionIndex = 0
+        sessionsRank = [:]
+        let list = sessionsOverview
+        guard !list.isEmpty else { return }
+        let byRecency = SessionRegistry.overviewOrder(list, activeIds: [], rank: [:])
+        for (rank, entry) in byRecency.enumerated() { sessionsRank[entry.rowKey] = rank }
+        focusedSessionKey = list[0].rowKey
+        focusedSessionPosition = 0
         measuredPreviewHeight = 0
         state = .sessions
     }
@@ -327,7 +362,7 @@ final class AppModel: ObservableObject {
     func focusedSessionEntry() -> SessionRegistry.Entry? {
         let list = sessionsOverview
         guard !list.isEmpty else { return nil }
-        return list[min(focusedSessionIndex, list.count - 1)]
+        return list[focusedSessionIndex(in: list)]
     }
 
     /// The entry the jump hotkey should target given the current UI
@@ -348,6 +383,16 @@ final class AppModel: ObservableObject {
             return sessions.entry(forId: id)
         default:
             return nil
+        }
+    }
+
+    /// Pane to jump to when the surfaced session has already left the
+    /// registry (a finished `claude -p` child, or one replaced by
+    /// /clear). Its cwd can't tell apart sessions sharing a repo.
+    var orphanedJumpPane: String? {
+        switch state {
+        case .preview, .expand, .peek: return currentJumpEntry() == nil ? lastTmuxPane : nil
+        default:                       return nil
         }
     }
 
@@ -408,6 +453,7 @@ final class AppModel: ObservableObject {
         // Restore preview/stack context from the most recent session.
         lastSessionId = latest.id
         lastCwd = latest.cwd
+        lastTmuxPane = latest.tmuxPane
         lastTranscriptPath = latest.transcriptPath
         lastTurnText = latest.lastTurnText
         sessionTag = latest.sessionTag
@@ -471,7 +517,7 @@ final class AppModel: ObservableObject {
         lastTmuxPane = event.tmuxPane
         lastTranscriptPath = event.transcriptPath
         lastTurnText = resolvedText
-        sessionTag = Self.composeSessionTag(cwd: event.cwd)
+        sessionTag = sessions.displayTag(sessionId: event.sessionId, cwd: event.cwd)
 
         resetPreviewScroll()
         // If a previous session pinged within the concurrent window, go
@@ -505,7 +551,7 @@ final class AppModel: ObservableObject {
         notificationMessage = event.message
         lastSessionId = event.sessionId
         lastCwd = event.cwd
-        sessionTag = Self.composeSessionTag(cwd: event.cwd)
+        sessionTag = sessions.displayTag(sessionId: event.sessionId, cwd: event.cwd)
 
         // Don't displace picker/preview/expand/stack — they're more
         // important. Just keep the message in state; peek shows it next
@@ -626,7 +672,7 @@ final class AppModel: ObservableObject {
 
         lastSessionId = prompt.sessionId
         lastCwd = prompt.cwd
-        sessionTag = Self.composeSessionTag(cwd: prompt.cwd)
+        sessionTag = sessions.displayTag(sessionId: prompt.sessionId, cwd: prompt.cwd)
         // Pet should look busy while Claude is generating.
         state = .working
     }
@@ -645,13 +691,9 @@ final class AppModel: ObservableObject {
         }
         lastSessionId = request.sessionId
         lastCwd = request.cwd
-        sessionTag = Self.composeSessionTag(cwd: request.cwd)
+        sessionTag = sessions.displayTag(sessionId: request.sessionId, cwd: request.cwd)
         focusedOption = 0
         currentQuestion = PendingQuestion(request: request, respond: respond)
         state = .question
-    }
-
-    private static func composeSessionTag(cwd: String) -> String {
-        SessionRegistry.composeSessionTag(cwd: cwd)
     }
 }

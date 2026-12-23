@@ -17,7 +17,7 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
     private var paneScanTimer: Timer?
 
     private func reconcileSessions() {
-        let registry = model.sessions
+        let model = self.model
         Task.detached(priority: .utility) {
             let panes = ClaudePaneScan.claudePanes().map { p -> SessionRegistry.ScannedPane in
                 let displayTag: String? = p.role == .agentView ? "agents" : nil
@@ -25,7 +25,8 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
                     paneId: p.paneId,
                     pid: p.pid,
                     cwd: p.cwd,
-                    displayTag: displayTag
+                    displayTag: displayTag,
+                    isHost: p.role == .remoteControl
                 )
             }
             // `claude agents` (CC 2.1.139+) background sessions don't
@@ -35,9 +36,17 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
             // each session's display name on hand for disambiguating
             // panes that share a cwd.
             let daemonState = SessionRegistry.loadDaemonState()
+            let filesReadAt = Date()
+            let sessionFiles = SessionFile.loadAll()
             await MainActor.run {
-                registry.reconcileFromScan(panes, daemonState: daemonState)
-                registry.recomputeActivity()
+                model.sessions.reconcileFromScan(
+                    panes,
+                    daemonState: daemonState,
+                    sessionFiles: sessionFiles,
+                    filesReadAt: filesReadAt
+                )
+                model.sessions.recomputeActivity()
+                model.refreshSessionFocus()
             }
         }
     }
@@ -59,6 +68,11 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
             controller.reposition(target: newValue)
             print("[blip] display target → \(newValue.label)")
         }
+    }
+
+    private func switchScreen() {
+        let next = displayTarget.next(from: model.screen) { ScreenPicker.pick(target: $0)?.screen }
+        if next != displayTarget { displayTarget = next }
     }
 
     private static let displayKey = "blip.displayTarget"
@@ -89,7 +103,7 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
             model: model,
             onCycleDisplay: { [weak self] in
                 guard let self else { return }
-                self.displayTarget = self.displayTarget.next()
+                self.switchScreen()
             },
             onJumpToTmux: { [weak self] in
                 self?.jump.jumpToOriginating()
@@ -131,7 +145,7 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
                 model: model,
                 onCycleDisplay: { [weak self] in
                     guard let self else { return }
-                    self.displayTarget = self.displayTarget.next()
+                    self.switchScreen()
                 },
                 onSelectDisplay: { [weak self] target in
                     self?.displayTarget = target
@@ -189,7 +203,7 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
           ⌃⌥ L         — toggle sessions overview
           ⌃⌥ 1..8      — pick option / jump to state (in dev)
           ⌃⌥ J / K     — focus ring
-          ⌃⌥⇧ D        — cycle display target
+          ⌃⌥⇧ D        — switch screen
           (⌃⌥⇧ Enter is unbound — left for Rectangle Maximize)
 
         Bridge socket: \(SocketPath.resolved().path)

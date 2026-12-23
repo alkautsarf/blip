@@ -16,7 +16,7 @@ A macOS notch app for terminal-native [Claude Code](https://www.anthropic.com/cl
 
 - **Live preview** of Claude's last reply in the notch, with rich markdown — H1/H2/H3 hierarchy with accent bars, 15pt body at 1.45× line-spacing, inline code pills, language-tagged fenced code blocks, blockquote borders, tables, refined bullets
 - **Carousel stack** when multiple concurrent sessions finish within a 30-second window — navigate with ⌃⌥ J/K, jump to any with ⌃⌥ Enter
-- **Sessions overview** (⌃⌥ L) — pull-UI list of every live Claude session with working/idle status; seeds from a tmux+pid scan so pre-existing panes are visible immediately
+- **Sessions overview** (⌃⌥ L) — pull-UI list of every live Claude session by name (`--name` or `/rename`; the repo name otherwise), working sessions first; seeds from a tmux+pid scan so pre-existing panes are visible immediately
 - **Focus-aware suppression** — events for the pane you're already watching don't interrupt you; other sessions still surface
 - **Auto-dismiss** after 12s OR instantly when you focus the originating pane — no abandoned peeks squatting on the notch
 - **Fullscreen-aware hiding** — notch `orderOut`s when any app goes fullscreen on the same display; other displays unaffected
@@ -80,7 +80,7 @@ All chords use `⌃⌥` (Control+Option) as the base.
 | `⌃⌥ L` | toggle sessions overview |
 | `⌃⌥ 1`–`8` | direct pick during `AskUserQuestion` |
 | `⌃⌥ J` / `K` | cycle picker options, carousel cards, or sessions overview |
-| `⌃⌥⇧ D` | cycle display target (laptop ↔ main ↔ auto) |
+| `⌃⌥⇧ D` | move the notch to the other screen |
 
 `⌃⌥⇧ Enter` (with shift) is intentionally left unbound — recommended target for Rectangle.app's Maximize binding so it doesn't conflict.
 

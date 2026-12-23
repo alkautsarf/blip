@@ -17,6 +17,10 @@ enum ClaudePaneScan {
     enum Role {
         case session
         case agentView
+        /// `claude rc`: serves sessions to claude.ai, isn't one itself.
+        /// Reported so the sessions it serves can be told apart, but
+        /// gets no row.
+        case remoteControl
     }
 
     struct Pane {
@@ -91,10 +95,14 @@ enum ClaudePaneScan {
     /// path. `claude agents` has subcommand "agents"; `claude` alone or
     /// `claude --foo …` has no subcommand and represents an interactive
     /// or attached session.
-    private static func detectRole(command: String) -> Role {
+    static func detectRole(command: String) -> Role {
         let tokens = command.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard let binaryIdx = tokens.firstIndex(where: { $0.hasSuffix("/claude") || $0 == "claude" })
         else { return .session }
+        // Only directly after the binary, so `claude --name rc` stays a
+        // session.
+        let subcommand = tokens.dropFirst(binaryIdx + 1).first
+        if subcommand == "rc" || subcommand == "remote-control" { return .remoteControl }
         let next = tokens.dropFirst(binaryIdx + 1).first { !$0.hasPrefix("-") }
         if next == "agents" { return .agentView }
         return .session

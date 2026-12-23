@@ -18,6 +18,7 @@
 //      we don't yet know the transcript path.
 import Foundation
 import Darwin
+import BlipCore
 
 @MainActor
 final class SessionRegistry: ObservableObject {
@@ -47,10 +48,22 @@ final class SessionRegistry: ObservableObject {
         /// our ground truth for "session is gone".
         var pid: Int?
 
+        /// `SessionFile.isBusy` as of the last reconcile. Cleared by
+        /// hooks, which are newer than the file read until the next tick.
+        var reportedBusy: Bool?
+
         // Token milestone tracking. `lastMilestoneBucket` is the most
         // recent 50K threshold the pet has celebrated for this session.
         var cumulativeOutputTokens: Int = 0
         var lastMilestoneBucket: Int = 0
+
+        /// True for a session served by the `claude rc` in its pane.
+        /// Several can share that pane, and its pid isn't theirs.
+        var isHosted: Bool = false
+
+        /// Row identity in the overview. Unlike `id`, it survives a
+        /// scan placeholder being replaced by the real session.
+        var rowKey: String { isHosted ? id : tmuxPane ?? id }
     }
 
     /// Tokens per milestone bucket. Crossing each multiple fires the
@@ -64,6 +77,11 @@ final class SessionRegistry: ObservableObject {
     /// paths don't need to stat files on every frame. Updated by
     /// `recomputeActivity(now:)`.
     @Published private(set) var activeIds: Set<String> = []
+
+    /// User-chosen session names by sessionId, as of the last reconcile.
+    /// Lets rows and headers created between ticks start with the right
+    /// label instead of flashing the folder name.
+    private var chosenNames: [String: String] = [:]
 
     /// Two pings within this window are considered concurrent and stack.
     /// Bumped from 5s to 30s so a natural back-and-forth between
@@ -181,8 +199,12 @@ final class SessionRegistry: ObservableObject {
     /// (e.g. `/Users/foo/bar.baz` → `-Users-foo-bar-baz`).
     /// Missing the dot substitution silently breaks mtime lookups for
     /// any project whose path contains a dot.
-    static func transcriptPath(sessionId: String, cwd: String) -> String {
-        return NSHomeDirectory() + "/.claude/projects/" + encodeCwd(cwd) + "/" + sessionId + ".jsonl"
+    static func transcriptPath(
+        sessionId: String,
+        cwd: String,
+        configDir: String = NSHomeDirectory() + "/.claude"
+    ) -> String {
+        return configDir + "/projects/" + encodeCwd(cwd) + "/" + sessionId + ".jsonl"
     }
 
     private static func encodeCwd(_ cwd: String) -> String {
@@ -232,24 +254,28 @@ final class SessionRegistry: ObservableObject {
     static let transcriptActiveWindow: TimeInterval = 15
     static let postStopGuard: TimeInterval = 5
 
-    /// Returns true when the session is actively generating. Two layers:
+    /// Returns true when the session is actively generating. Layers:
     ///   1. Process gone → not working (definitive).
-    ///   2. Transcript-mtime fast path: a fresh write that isn't
+    ///   2. Claude Code's own status, when its session file has one.
+    ///   3. Transcript-mtime fast path: a fresh write that isn't
     ///      tail-end Stop metadata is the strongest "is generating"
     ///      signal — beats the hook flag, which is stale for sessions
     ///      blip joined mid-turn (e.g. bg entries synthesized from
     ///      the roster, or an interactive pane the user opened while
     ///      blip was restarting).
-    ///   3. Hook fallback: `working=true` flipped by UserPromptSubmit
+    ///   4. Hook fallback: `working=true` flipped by UserPromptSubmit
     ///      and not yet cleared by Stop, gated by the 10-min stuck-
     ///      session ceiling for user-cancel paths.
     /// The post-Stop guard prevents the fast path from briefly firing
     /// while Claude writes summary tokens after a turn ends.
     static func isActivelyWorking(_ entry: Entry, now: Date = Date()) -> Bool {
         if let pid = entry.pid, !isProcessAlive(pid) { return false }
+        let stopWithinGuard = entry.lastStopAt.map { now.timeIntervalSince($0) < Self.postStopGuard } ?? false
+        // Right after a Stop the file can still say busy while Claude
+        // Code runs its other Stop hooks.
+        if let busy = entry.reportedBusy, !(busy && stopWithinGuard) { return busy }
 
         let mtime = entry.transcriptPath.flatMap { transcriptMtime(at: $0) }
-        let stopWithinGuard = entry.lastStopAt.map { now.timeIntervalSince($0) < Self.postStopGuard } ?? false
         if let mtime,
            now.timeIntervalSince(mtime) < Self.transcriptActiveWindow,
            !stopWithinGuard {
@@ -302,15 +328,23 @@ final class SessionRegistry: ObservableObject {
         let pid: Int
         let cwd: String
         let displayTag: String?
+        /// A `claude rc` window: no row of its own, but the sessions it
+        /// serves fire hooks from this pane.
+        var isHost: Bool = false
     }
 
     /// Seed a placeholder entry for a tmux pane running Claude that
     /// hasn't fired any hooks yet (e.g. the app was restarted after
     /// the session was already open). Keyed by "tmux:%<paneId>" so
-    /// real events can replace it. transcriptPath is bootstrapped
-    /// from the cwd's newest .jsonl so `isActivelyWorking` can pick
-    /// up a silent session whose UserPromptSubmit we missed.
-    func recordTmuxPane(paneId: String, pid: Int, cwd: String, displayTag: String? = nil, at now: Date = Date()) {
+    /// real events can replace it. transcriptPath comes from the
+    /// session file, or without one from the cwd's newest .jsonl, so
+    /// `isActivelyWorking` can pick up a silent session whose
+    /// UserPromptSubmit we missed.
+    func recordTmuxPane(paneId: String, pid: Int, cwd: String, displayTag: String? = nil, file: SessionFile? = nil) {
+        // The newest .jsonl may belong to another session in the same
+        // repo, which would show this row as working when it isn't.
+        let transcript = file.map { Self.transcriptPath(sessionId: $0.sessionId, cwd: cwd, configDir: $0.configDir) }
+            ?? Self.latestTranscriptPath(forCwd: cwd)
         if let idx = entries.firstIndex(where: { $0.tmuxPane == paneId }) {
             // Already known — just keep pid fresh (claude could have
             // restarted inside the same pane with a different pid).
@@ -319,7 +353,7 @@ final class SessionRegistry: ObservableObject {
             // didn't get one at creation time (handles the first reconcile
             // after this code ships into a running blip).
             if entries[idx].transcriptPath == nil {
-                entries[idx].transcriptPath = Self.latestTranscriptPath(forCwd: cwd)
+                entries[idx].transcriptPath = transcript
             }
             // Tag refresh is handled centrally in `relabel(...)` on each
             // reconcile tick, which applies the full priority chain. We
@@ -330,10 +364,13 @@ final class SessionRegistry: ObservableObject {
         let entry = Entry(
             id: id,
             cwd: cwd,
-            sessionTag: Self.canonicalTag(cwd: cwd, paneRoleTag: displayTag, agentsName: nil),
+            // Placeholder: `relabel(...)` resolves it in the same tick.
+            sessionTag: displayTag ?? Self.composeSessionTag(cwd: cwd),
             lastTurnText: "",
-            transcriptPath: Self.latestTranscriptPath(forCwd: cwd),
-            lastPing: now,
+            transcriptPath: transcript,
+            // Last write, not "now": sessions found together at launch
+            // still sort by when they were last active.
+            lastPing: transcript.flatMap { Self.transcriptMtime(at: $0) } ?? file?.startedAt ?? .distantPast,
             working: false,
             tmuxPane: paneId,
             pid: pid
@@ -356,18 +393,34 @@ final class SessionRegistry: ObservableObject {
     /// Callers can omit this argument to keep the legacy "never evict
     /// hook-only entries" behavior (used by unit tests).
     ///
+    /// `sessionFiles` maps each pane's claude pid to the session it is
+    /// running and to the name the user gave it. A hook that arrived
+    /// after `filesReadAt` is newer than the files, so it wins.
+    ///
     /// Guards every mutation against no-op writes so SwiftUI doesn't
     /// re-render the notch on every 3s tick when nothing changed.
     func reconcileFromScan(
         _ panes: [ScannedPane],
         daemonState: DaemonState = .empty,
+        sessionFiles: [SessionFile] = [],
+        filesReadAt: Date = Date(),
         at now: Date = Date()
     ) {
         let paneById = Dictionary(uniqueKeysWithValues: panes.map { ($0.paneId, $0) })
         let liveWorkerIds = daemonState.workerIds
+        let fileByPid = Dictionary(sessionFiles.map { ($0.pid, $0) }, uniquingKeysWith: { $1 })
+        let fileById = Dictionary(sessionFiles.map { ($0.sessionId, $0) }, uniquingKeysWith: { $1 })
+        let liveSessionIds = Set(sessionFiles.filter { Self.isProcessAlive($0.pid) }.map(\.sessionId))
+        chosenNames = Dictionary(
+            sessionFiles.compactMap { f in f.chosenName.map { (f.sessionId, $0) } },
+            uniquingKeysWith: { $1 }
+        )
         entries.removeAll { e in
             if let pane = e.tmuxPane {
                 guard let live = paneById[pane] else { return true }
+                // Served by `claude rc`: the pane's pid and cwd are the
+                // server's, so go by the session's own file.
+                if live.isHost { return e.lastPing <= filesReadAt && !liveSessionIds.contains(e.id) }
                 if let existingPid = e.pid, existingPid != live.pid { return true }
                 // Subagents spawned via Task() (or any child claude) inherit
                 // the parent's TMUX_PANE env, so their hooks land with the
@@ -376,6 +429,12 @@ final class SessionRegistry: ObservableObject {
                 // launched in, so a cwd mismatch is a reliable "this row
                 // is a child, not the actual occupant" signal — evict.
                 if e.cwd != live.cwd { return true }
+                // Same idea when the cwd matches: the pane's claude says
+                // it runs a different session, so this row is a child
+                // `claude -p` or the session from before a /clear.
+                if !Self.isSynthetic(e.id), e.lastPing <= filesReadAt, let owner = fileByPid[live.pid], owner.sessionId != e.id {
+                    return true
+                }
                 return false
             }
             // Hook-only entries (no tmuxPane) are bg / supervisor-managed.
@@ -387,17 +446,27 @@ final class SessionRegistry: ObservableObject {
             // done. The next reconcile tick (≤3s) culls them.
             return !liveWorkerIds.contains(e.id)
         }
-        for p in panes {
+        for idx in entries.indices {
+            let hosted = entries[idx].tmuxPane.flatMap { paneById[$0]?.isHost } ?? false
+            if entries[idx].isHosted != hosted { entries[idx].isHosted = hosted }
+        }
+        for p in panes where !p.isHost {
             if let idx = entries.firstIndex(where: { $0.tmuxPane == p.paneId }) {
                 if entries[idx].pid != p.pid {
                     entries[idx].pid = p.pid
                 }
             } else {
-                recordTmuxPane(paneId: p.paneId, pid: p.pid, cwd: p.cwd, displayTag: p.displayTag, at: now)
+                recordTmuxPane(paneId: p.paneId, pid: p.pid, cwd: p.cwd, displayTag: p.displayTag, file: fileByPid[p.pid])
             }
         }
+        for idx in entries.indices where entries[idx].lastPing <= filesReadAt {
+            let e = entries[idx]
+            let file = e.pid.map { fileByPid[$0] } ?? fileById[e.id]
+            let busy = file?.isBusy
+            if entries[idx].reportedBusy != busy { entries[idx].reportedBusy = busy }
+        }
         synthesizeBackgroundEntries(from: daemonState, at: now)
-        relabel(paneById: paneById, names: daemonState.namesById)
+        relabel(paneById: paneById, fileByPid: fileByPid, agentsNames: daemonState.namesById)
     }
 
     /// Create a registry entry for every roster worker that hasn't
@@ -411,18 +480,16 @@ final class SessionRegistry: ObservableObject {
     private func synthesizeBackgroundEntries(from daemonState: DaemonState, at now: Date) {
         for worker in daemonState.workers {
             if entries.contains(where: { $0.id == worker.sessionId }) { continue }
-            let tag = Self.canonicalTag(
-                cwd: worker.cwd,
-                paneRoleTag: nil,
-                agentsName: worker.name
-            )
+            let transcript = Self.transcriptPath(sessionId: worker.sessionId, cwd: worker.cwd)
             let entry = Entry(
                 id: worker.sessionId,
                 cwd: worker.cwd,
-                sessionTag: tag,
+                sessionTag: worker.name ?? Self.composeSessionTag(cwd: worker.cwd),
                 lastTurnText: "",
-                transcriptPath: Self.transcriptPath(sessionId: worker.sessionId, cwd: worker.cwd),
-                lastPing: now,
+                transcriptPath: transcript,
+                // A working one counts as active now, or the stuck-session
+                // ceiling would call it idle.
+                lastPing: worker.stateFlag == "working" ? now : Self.transcriptMtime(at: transcript) ?? .distantPast,
                 working: worker.stateFlag == "working",
                 tmuxPane: nil,
                 pid: nil
@@ -435,18 +502,29 @@ final class SessionRegistry: ObservableObject {
     /// any residual ties by appending a cwd-basename disambiguator.
     /// Labels use the priority chain in `canonicalTag(...)`:
     ///   1. pane role override (e.g. "agents")
-    ///   2. agents-supplied session name (from per-job state.json)
-    ///   3. enclosing git repo's basename
-    ///   4. cwd basename
-    /// Runs every reconcile tick so a label adjusted for disambiguation
-    /// snaps back to its canonical form the moment its conflict peer
-    /// goes away.
-    private func relabel(paneById: [String: ScannedPane], names: [String: String]) {
+    ///   2. name the user gave the session (`--name`, `/rename`)
+    ///   3. agents-supplied session name (from per-job state.json)
+    ///   4. enclosing git repo's basename
+    ///   5. cwd basename
+    /// Runs every reconcile tick so a /rename shows up, and so a label
+    /// adjusted for disambiguation snaps back to its canonical form the
+    /// moment its conflict peer goes away.
+    private func relabel(
+        paneById: [String: ScannedPane],
+        fileByPid: [Int: SessionFile],
+        agentsNames: [String: String]
+    ) {
         for idx in entries.indices {
             let e = entries[idx]
             let paneRoleTag: String? = e.tmuxPane.flatMap { paneById[$0]?.displayTag }
-            let agentsName = names[e.id]
-            let tag = Self.canonicalTag(cwd: e.cwd, paneRoleTag: paneRoleTag, agentsName: agentsName)
+            // Go through the pid where there is one: a scan placeholder
+            // has no sessionId to look up yet.
+            let chosenName = e.pid.flatMap { fileByPid[$0]?.chosenName } ?? chosenNames[e.id]
+            let tag = Self.canonicalTag(
+                cwd: e.cwd,
+                paneRoleTag: paneRoleTag,
+                sessionName: chosenName ?? agentsNames[e.id]
+            )
             if entries[idx].sessionTag != tag {
                 entries[idx].sessionTag = tag
             }
@@ -455,8 +533,8 @@ final class SessionRegistry: ObservableObject {
         for (idx, e) in entries.enumerated() {
             indicesByTag[e.sessionTag, default: []].append(idx)
         }
-        // Residual conflict: two interactive sessions in the same repo
-        // with no agents names — same priority-3 result. Suffix each
+        // Residual conflict: two unnamed sessions in the same repo, or
+        // two sessions given the same name. Suffix each
         // with the cwd basename so the user can tell them apart. Skip
         // when the basename already equals the tag (degenerate same-cwd
         // case where the suffix wouldn't help anyway).
@@ -472,12 +550,11 @@ final class SessionRegistry: ObservableObject {
         }
     }
 
-    /// Single source of tag resolution for both initial seeding and
-    /// the per-tick relabel pass; the priority chain itself is
-    /// documented on `relabel`.
-    nonisolated static func canonicalTag(cwd: String, paneRoleTag: String?, agentsName: String?) -> String {
+    /// Tag resolution for the per-tick relabel pass; the priority
+    /// chain itself is documented on `relabel`.
+    nonisolated static func canonicalTag(cwd: String, paneRoleTag: String?, sessionName: String?) -> String {
         if let paneRoleTag, !paneRoleTag.isEmpty { return paneRoleTag }
-        if let agentsName, !agentsName.isEmpty { return agentsName }
+        if let sessionName, !sessionName.isEmpty { return sessionName }
         if let root = repoRoot(forCwd: cwd) {
             let name = (root as NSString).lastPathComponent
             if !name.isEmpty { return name }
@@ -549,6 +626,7 @@ final class SessionRegistry: ObservableObject {
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = true
+            e.reportedBusy = nil
             e.lastPing = now
             if let tmuxPane { e.tmuxPane = tmuxPane }
             if e.transcriptPath == nil {
@@ -565,6 +643,7 @@ final class SessionRegistry: ObservableObject {
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = true
+            e.reportedBusy = nil
             e.lastPing = now
             if let tmuxPane { e.tmuxPane = tmuxPane }
             if e.transcriptPath == nil {
@@ -590,6 +669,7 @@ final class SessionRegistry: ObservableObject {
         var crossedMilestone = false
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = false
+            e.reportedBusy = nil
             e.transcriptPath = transcriptPath
             e.lastTurnText = lastTurnText
             e.lastPing = now
@@ -631,6 +711,25 @@ final class SessionRegistry: ObservableObject {
             .sorted { $0.lastPing > $1.lastPing }
     }
 
+    /// Overview order: working sessions first, then idle ones. Within
+    /// each group `rank` (row key → position) decides, then the most
+    /// recent activity. One row per pane: until the next tick evicts
+    /// it, a `claude -p` child or the session /clear just started sits
+    /// next to the pane's known session, the one with a pid.
+    static func overviewOrder(_ entries: [Entry], activeIds: Set<String>, rank: [String: Int]) -> [Entry] {
+        let rows = Dictionary(entries.map { ($0.rowKey, $0) }, uniquingKeysWith: { a, b in
+            a.pid == nil && b.pid != nil ? b : a
+        })
+        return rows.values.sorted { a, b in
+            let aWorking = activeIds.contains(a.id), bWorking = activeIds.contains(b.id)
+            if aWorking != bWorking { return aWorking }
+            let aRank = rank[a.rowKey] ?? .max, bRank = rank[b.rowKey] ?? .max
+            if aRank != bRank { return aRank < bRank }
+            if a.lastPing != b.lastPing { return a.lastPing > b.lastPing }
+            return a.rowKey < b.rowKey
+        }
+    }
+
     /// Removes an entry by id — used when the user jumps to that
     /// session's terminal, so subsequent events don't re-stack it.
     func remove(sessionId: String) {
@@ -650,6 +749,12 @@ final class SessionRegistry: ObservableObject {
         entries.first(where: { $0.id == id })
     }
 
+    /// Label for a session as of right now, for headers that are set
+    /// when a hook event arrives rather than on the reconcile tick.
+    func displayTag(sessionId: String, cwd: String) -> String {
+        entry(forId: sessionId)?.sessionTag ?? chosenNames[sessionId] ?? Self.composeSessionTag(cwd: cwd)
+    }
+
     // MARK: - Internal
 
     private func upsert(id: String, cwd: String, _ mutate: (inout Entry) -> Void) {
@@ -659,7 +764,7 @@ final class SessionRegistry: ObservableObject {
             var entry = Entry(
                 id: id,
                 cwd: cwd,
-                sessionTag: Self.composeSessionTag(cwd: cwd),
+                sessionTag: displayTag(sessionId: id, cwd: cwd),
                 lastTurnText: "",
                 transcriptPath: nil,
                 lastPing: Date(),

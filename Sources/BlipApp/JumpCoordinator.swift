@@ -57,6 +57,11 @@ final class JumpCoordinator {
                     )
                 }
             }
+        } else if let paneId = model.orphanedJumpPane,
+                  (try? TmuxTargeter.jump(paneId: paneId)) == true {
+            activateTerminal()
+            model.dismiss()
+            return
         }
         let cwd: String?
         switch model.state {

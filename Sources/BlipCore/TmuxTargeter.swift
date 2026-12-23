@@ -105,11 +105,12 @@ public struct DefaultTmuxClient: TmuxClient {
     public func resolveTarget(paneId: String) throws -> String? {
         // `display-message -p` prints the format string to stdout
         // without showing it in the status bar of any client.
-        let format = "#{session_name}:#{window_index}.#{pane_index}"
+        // For a pane that's gone tmux still exits 0 and prints ":.", so
+        // have it echo the pane id to prove it found the right one.
+        let format = "#{pane_id}|#{session_name}:#{window_index}.#{pane_index}"
         do {
             let raw = try TmuxShell.run(["display-message", "-t", paneId, "-p", format])
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return TmuxOutputParser.parseTarget(raw, paneId: paneId)
         } catch {
             // Most common failure: pane id no longer exists. Treat as
             // "no such pane" rather than propagating — caller falls
@@ -198,6 +199,12 @@ public enum TmuxOutputParser {
         output.split(separator: "\n", omittingEmptySubsequences: true).compactMap { line in
             parseLine(String(line))
         }
+    }
+
+    static func parseTarget(_ output: String, paneId: String) -> String? {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = paneId + "|"
+        return trimmed.hasPrefix(prefix) ? String(trimmed.dropFirst(prefix.count)) : nil
     }
 
     static func parseLine(_ line: String) -> TmuxPane? {

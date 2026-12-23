@@ -14,9 +14,15 @@ enum DisplayTarget: Int, CaseIterable, Sendable {
         }
     }
 
-    func next() -> DisplayTarget {
+    /// The next target that puts the notch on a different screen than
+    /// `current`, or self when there is none. Targets that resolve to
+    /// no screen would hide the notch, so they are skipped.
+    func next<S: Equatable>(from current: S?, resolve: (DisplayTarget) -> S?) -> DisplayTarget {
         let all = DisplayTarget.allCases
-        return all[(all.firstIndex(of: self)! + 1) % all.count]
+        let start = all.firstIndex(of: self)!
+        return (1..<all.count)
+            .map { all[(start + $0) % all.count] }
+            .first { target in resolve(target).map { $0 != current } ?? false } ?? self
     }
 }
 

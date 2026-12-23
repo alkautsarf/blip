@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-24
+
+### Added
+
+- **Session names in the overview.** Rows, preview headers and carousel cards show the name you gave the session with `claude --name` or `/rename`, so several sessions in one repo can be told apart. A `/rename` shows up within 3 seconds. Sessions without a chosen name keep the repo name. Names come from `<config dir>/sessions/<pid>.json` in `~/.claude` and any `~/.claude-*` config dir.
+- `⌃⌥⇧ D switch screen` in the overview footer when more than one screen is connected.
+
+### Changed
+
+- **Working sessions sort first**, then idle ones, each by most recent activity. While the overview is open a row only moves when its session starts or stops working, and the focus stays on its session.
+- Working/idle follows the status Claude Code reports for the session when there is one, and falls back to the transcript and hook signals.
+- `⌃⌥⇧ D` always moves the notch to a different screen. It used to stop on settings that changed nothing, or that hid the notch on Macs without a notched display.
+- The `claude rc` window no longer gets a row.
+
+### Fixed
+
+- After a restart, sessions sharing a repo could all read as working because one of them was.
+- `/clear` no longer leaves the old session behind as a second row.
+- Jumping to a pane that had closed did nothing: tmux reports success for a missing pane, so the fallback never ran.
+
 ## [0.5.1] - 2026-05-17
 
 ### Added
@@ -206,6 +226,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.6.0]: https://github.com/alkautsarf/blip/releases/tag/v0.6.0
 [0.5.1]: https://github.com/alkautsarf/blip/releases/tag/v0.5.1
 [0.5.0]: https://github.com/alkautsarf/blip/releases/tag/v0.5.0
 [0.4.4]: https://github.com/alkautsarf/blip/releases/tag/v0.4.4

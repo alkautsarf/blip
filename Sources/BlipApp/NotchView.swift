@@ -337,7 +337,7 @@ struct NotchView: View {
 
     private var sessionsBody: some View {
         let list = model.sessionsOverview
-        let focusedIdx = min(model.focusedSessionIndex, max(0, list.count - 1))
+        let focusedIdx = model.focusedSessionIndex(in: list)
         return VStack(alignment: .leading, spacing: 2) {
             if list.isEmpty {
                 Text("no sessions yet")
@@ -345,15 +345,16 @@ struct NotchView: View {
                     .foregroundStyle(.white.opacity(0.45))
                     .padding(.vertical, 8)
             } else {
-                ForEach(Array(list.enumerated()), id: \.element.id) { idx, entry in
+                ForEach(Array(list.enumerated()), id: \.element.rowKey) { idx, entry in
                     sessionRow(entry: entry, focused: idx == focusedIdx)
                         .contentShape(Rectangle())
                 }
-                .animation(Motion.carousel, value: model.focusedSessionIndex)
+                .animation(Motion.carousel, value: focusedIdx)
+                .animation(Motion.carousel, value: list.map(\.rowKey))
             }
-            Text(list.count > 1
-                 ? "⌃⌥ J/K navigate · ⌃⌥ Enter jump · ⌃⌥ X dismiss"
-                 : "⌃⌥ Enter jump · ⌃⌥ X dismiss")
+            Text((list.count > 1 ? "⌃⌥ J/K navigate · " : "")
+                 + "⌃⌥ Enter jump · ⌃⌥ X dismiss"
+                 + (NSScreen.screens.count > 1 ? " · ⌃⌥⇧ D switch screen" : ""))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.45))
                 .padding(.top, 6)
