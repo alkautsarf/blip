@@ -284,6 +284,10 @@ struct BlipHooksCLI {
             var event = try JSONDecoder().decode(StopHookEvent.self, from: payload)
             if event.tmuxPane == nil { event.tmuxPane = pane }
             return .event(.stop(event))
+        case .stopFailure:
+            var event = try JSONDecoder().decode(StopFailureEvent.self, from: payload)
+            if event.tmuxPane == nil { event.tmuxPane = pane }
+            return .event(.stopFailure(event))
         case .userPromptSubmit:
             var event = try JSONDecoder().decode(UserPromptSubmitEvent.self, from: payload)
             if event.tmuxPane == nil { event.tmuxPane = pane }

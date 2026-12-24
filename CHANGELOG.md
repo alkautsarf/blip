@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-24
+
+### Added
+
+- **A new pet**, redrawn from scratch in finer pixels: 42 animations made of 930 drawings, with a face, moods and props. Every mood has its own way in and out, so the pet puts its laptop away instead of jumping to the next pose. CPU use stays where 0.6.1 brought it.
+  - **What Claude is doing:** thinking after a prompt, typing, minding three little screens when several sessions work, a sign when Claude needs you, a celebration when a turn finishes, reading along while a reply is open, a trophy party every 50K tokens, a wave when a session opens.
+  - **In between:** it strolls through the notch, plays one of 15 idle routines, and falls asleep after 10 quiet minutes.
+- **API errors show.** When one ends a turn, the pet sits at a dead laptop for 30 seconds or until the session goes on, and the session stops counting as working. This uses Claude Code's `StopFailure` hook. `blip install` adds it to an existing setup and leaves the other hooks alone.
+- With Reduce Motion on, the pet stands still.
+
+### Changed
+
+- While you read a reply, the pet reads along even if other sessions are working. The badge still counts them.
+
 ## [0.6.1] - 2026-12-24
 
 ### Changed
@@ -241,6 +255,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.7.0]: https://github.com/alkautsarf/blip/releases/tag/v0.7.0
 [0.6.1]: https://github.com/alkautsarf/blip/releases/tag/v0.6.1
 [0.6.0]: https://github.com/alkautsarf/blip/releases/tag/v0.6.0
 [0.5.1]: https://github.com/alkautsarf/blip/releases/tag/v0.5.1

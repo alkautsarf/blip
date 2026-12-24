@@ -41,6 +41,7 @@ final class BridgeListener {
         let tag: String
         switch payload {
         case .stop:              tag = "stop"
+        case .stopFailure:       tag = "stopFailure"
         case .userPromptSubmit:  tag = "userPromptSubmit"
         case .sessionStart:      tag = "sessionStart"
         case .notification:      tag = "notification"
@@ -53,6 +54,7 @@ final class BridgeListener {
         if tag != "heartbeat" { log("recv \(tag)") }
         switch payload {
         case .stop(let event):              handleStop(event)
+        case .stopFailure(let event):       model.apply(failure: event)
         case .userPromptSubmit(let event):  model.apply(prompt: event)
         case .sessionStart(let event):      model.apply(sessionStart: event)
         case .notification(let event):      model.apply(notification: event)

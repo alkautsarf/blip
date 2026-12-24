@@ -264,7 +264,9 @@ enum Install {
                     || !FileManager.default.isExecutableFile(atPath: m.hookBinaryPath)
             } ?? false
             if let existing, !existing.addedHooks.isEmpty, !stale {
-                Swift.print("✓ hooks:  already wired (\(existing.hookBinaryPath))")
+                let added = try Installer.addMissingEvents()
+                Swift.print("✓ hooks:  already wired (\(existing.hookBinaryPath))"
+                    + (added.isEmpty ? "" : ", added \(added.joined(separator: ", "))"))
             } else {
                 if existing != nil { try? Installer.uninstall() }
                 let manifest = try Installer.install(hookBinaryPath: hookBinary.path)

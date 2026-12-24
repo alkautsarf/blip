@@ -14,7 +14,6 @@ final class AppModel: ObservableObject {
     @Published var state: ShapeState = .idle {
         didSet { handlePassiveDismiss(oldState: oldValue, newState: state) }
     }
-    @Published var celebrating: Bool = false
     @Published var hovering: Bool = false
     @Published var focusedOption: Int = 0
     @Published var focusedStackEntry: Int = 0
@@ -48,15 +47,15 @@ final class AppModel: ObservableObject {
     /// re-render when the registry changes — without making callers
     /// observe both.
     private var sessionsSubscription: AnyCancellable?
-    private var workingTransitionSubscription: AnyCancellable?
-    /// Timestamp of the most recent transition from "any session working"
-    /// to "no session working". Pet reads this to show a brief pack-up
-    /// pose (arms in, compact crouch) before the full idle-rest pose.
-    @Published private(set) var workingStoppedAt: Date? = nil
-    /// Tracks the previous `anySessionWorking` value so we only set
-    /// `workingStoppedAt` on true→false transitions, never on the
-    /// subscription's initial emission (which can be false on launch).
-    private var lastAnyWorkingTrack: Bool = false
+
+    // MARK: - Pet
+
+    let pet = PetActor()
+    /// When the most recent prompt was sent, and by which session.
+    private var lastPrompt: (sessionId: String, at: Date)?
+    /// The most recent turn that ended in an API error.
+    private var lastFailure: (sessionId: String, at: Date)?
+
     init() {
         // Every tool call in every session touches `entries`, and only
         // the open list shows them. `activeIds` drives the pet and badge.
@@ -66,16 +65,6 @@ final class AppModel: ObservableObject {
         )
         .filter { $0 }
         .sink { [weak self] _ in self?.objectWillChange.send() }
-        workingTransitionSubscription = sessions.$activeIds
-            .map { !$0.isEmpty }
-            .removeDuplicates()
-            .sink { [weak self] isWorking in
-                guard let self else { return }
-                if self.lastAnyWorkingTrack && !isWorking {
-                    self.workingStoppedAt = Date()
-                }
-                self.lastAnyWorkingTrack = isWorking
-            }
     }
 
     // MARK: - Last-event bookkeeping
@@ -307,12 +296,32 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func celebrate() {
-        celebrating = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            celebrating = false
+    /// What the pet should be doing now. Asked on every tick, so moods
+    /// that wear off need no timer.
+    func petScene(now: Date = Date()) -> PetScene {
+        PetScene(mood: petMood(now: now), lane: petLane, isOpen: isOpened)
+    }
+
+    private func petMood(now: Date) -> PetMood {
+        if state == .question || state == .peek { return .wait }
+        switch state {
+        case .preview, .expand, .stack: return .read
+        default: break
         }
+        if let lastFailure, now.timeIntervalSince(lastFailure.at) < 30 { return .error }
+        if sessions.activeIds.count > 1 { return .many }
+        guard anySessionWorking || state == .working else { return .idle }
+        // One round of the thinking animation, then to the laptop.
+        if let lastPrompt, now.timeIntervalSince(lastPrompt.at) < 6 { return .think }
+        return .type
+    }
+
+    /// The closed pill is the pet's to walk through while nothing works.
+    /// On a notched Mac it passes behind the cutout and comes out on the
+    /// other side.
+    var petLane: CGFloat {
+        guard state == .idle, !anySessionWorking else { return 0 }
+        return max(40, NotchView.closedWidth(for: self) - 2 * NotchView.petInset - PetArt.bodyWidth)
     }
 
     func moveFocus(_ delta: Int) {
@@ -480,6 +489,7 @@ final class AppModel: ObservableObject {
     // MARK: - Event ingress (called from BridgeListener)
 
     func apply(stop event: StopHookEvent, lastText: String?, outputTokens: Int, suppressed: Bool = false) {
+        recovered(event.sessionId)
         let resolvedText = lastText ?? "(no assistant text in transcript yet)"
 
         // Token count arrives via applyTokenCount() later (slow on huge
@@ -493,7 +503,7 @@ final class AppModel: ObservableObject {
             cumulativeOutputTokens: outputTokens
         )
         sessions.recomputeActivity()
-        if milestoneCrossed { celebrate() }
+        if milestoneCrossed { pet.celebrate(.milestone) }
 
         // ── Picker priority ───────────────────────────────────────────
         // If the user is currently answering an AskUserQuestion (or
@@ -501,6 +511,8 @@ final class AppModel: ObservableObject {
         // still recorded in the registry, so when the user resolves
         // the picker we can surface whatever stacked up.
         guard state != .question else { return }
+        // While others keep working, only a turn the notch shows counts.
+        if !suppressed || !anySessionWorking { pet.celebrate(.done) }
 
         // ── Focus suppression ─────────────────────────────────────────
         // The user is already looking at this session's tmux pane on
@@ -631,7 +643,7 @@ final class AppModel: ObservableObject {
     /// session crossed a 50K token milestone since the last Stop.
     func applyTokenCount(sessionId: String, cumulativeOutputTokens: Int) {
         if sessions.updateTokenCount(sessionId: sessionId, cumulativeOutputTokens: cumulativeOutputTokens) {
-            celebrate()
+            pet.celebrate(.milestone)
         }
     }
 
@@ -639,6 +651,7 @@ final class AppModel: ObservableObject {
     /// fresh without touching any UI state — pet continues typing for
     /// as long as Claude keeps using tools, regardless of timeout.
     func apply(heartbeat event: SessionHeartbeatEvent) {
+        recovered(event.sessionId)
         sessions.touch(
             sessionId: event.sessionId,
             cwd: event.cwd,
@@ -651,16 +664,34 @@ final class AppModel: ObservableObject {
     /// record an idle entry so the sessions overview surfaces it
     /// before the user has prompted anything — otherwise a freshly-
     /// opened pane doesn't appear until the first UserPromptSubmit.
-    /// No UI surface: `state` is untouched.
+    /// No UI surface: `state` is untouched, only the pet says hi.
     func apply(sessionStart event: SessionStartEvent) {
         sessions.recordSessionStart(
             sessionId: event.sessionId,
             cwd: event.cwd,
             tmuxPane: event.tmuxPane
         )
+        if event.source == "startup" || event.source == "resume" { pet.celebrate(.hello) }
+    }
+
+    /// StopFailure fires instead of Stop when an API error ends the turn.
+    /// The notch stays closed: the pet shows it, and the session stops
+    /// counting as working.
+    func apply(failure event: StopFailureEvent) {
+        sessions.recordFailure(sessionId: event.sessionId, cwd: event.cwd, tmuxPane: event.tmuxPane)
+        sessions.recomputeActivity()
+        lastFailure = (event.sessionId, Date())
+        if state == .working { state = .idle }
+    }
+
+    /// The session is running again, so its error is old news.
+    private func recovered(_ sessionId: String) {
+        if lastFailure?.sessionId == sessionId { lastFailure = nil }
     }
 
     func apply(prompt: UserPromptSubmitEvent) {
+        lastPrompt = (prompt.sessionId, Date())
+        recovered(prompt.sessionId)
         sessions.recordPromptSubmit(
             sessionId: prompt.sessionId,
             cwd: prompt.cwd,

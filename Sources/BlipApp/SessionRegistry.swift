@@ -700,6 +700,20 @@ final class SessionRegistry: ObservableObject {
         return crossedMilestone
     }
 
+    /// The turn ended in an API error: no reply to show, no longer working.
+    func recordFailure(sessionId: String, cwd: String, tmuxPane: String? = nil, at now: Date = Date()) {
+        replaceSynthetic(forPane: tmuxPane)
+        upsert(id: sessionId, cwd: cwd) { e in
+            e.working = false
+            e.reportedBusy = nil
+            // Or the reply of an earlier turn would pass for a fresh one.
+            e.lastTurnText = ""
+            e.lastPing = now
+            e.lastStopAt = now
+            if let tmuxPane { e.tmuxPane = tmuxPane }
+        }
+    }
+
     /// Second-phase token update — called after the detached cumulative
     /// token scan finishes. Returns true if crossing a new 50K milestone.
     @discardableResult

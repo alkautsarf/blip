@@ -87,7 +87,7 @@ public enum InstallerError: Error, LocalizedError {
 /// side-effects (negligible overhead per tool call).
 public enum BlipHookCoverage {
     public static let events: [String] = [
-        "Stop", "Notification", "UserPromptSubmit", "SessionStart", "PreToolUse"
+        "Stop", "StopFailure", "Notification", "UserPromptSubmit", "SessionStart", "PreToolUse"
     ]
 }
 
@@ -110,16 +110,16 @@ public enum Installer {
         var added: [InstallManifest.HookEntry] = []
         var removed: [InstallManifest.HookEntry] = []
 
-        let blipCommand = "\(hookBinaryPath) --source claude"
-
         for event in BlipHookCoverage.events {
             var groups = (hooks[event] as? [Any]) ?? []
             var keptGroups: [Any] = []
+            // Only take over what blip then does itself.
+            let hasOwnSound = HookEventName(rawValue: event).flatMap(HookSideEffects.soundFile) != nil
             for group in groups {
                 guard let dict = group as? [String: Any] else {
                     keptGroups.append(group); continue
                 }
-                if isReplaceable(group: dict) {
+                if hasOwnSound, isReplaceable(group: dict) {
                     if let entry = try? toHookEntry(event: event, group: dict) {
                         removed.append(entry)
                     }
@@ -131,17 +131,7 @@ public enum Installer {
             // Append blip's group at the end so user-specific routing
             // hooks fire first (their additionalContext gets to Claude
             // before blip's no-op stdout passthrough).
-            //
-            // PreToolUse needs a matcher — Claude Code only invokes hooks
-            // for tools whose name matches. Without matcher the hook
-            // never fires for any tool. We scope to just the tools blip
-            // intercepts so we don't add latency on every Bash/Read/etc.
-            var blipGroup: [String: Any] = [
-                "hooks": [["type": "command", "command": blipCommand]]
-            ]
-            if event == "PreToolUse" {
-                blipGroup["matcher"] = "AskUserQuestion|ExitPlanMode"
-            }
+            let blipGroup = group(for: event, hookBinaryPath: hookBinaryPath)
             keptGroups.append(blipGroup)
             hooks[event] = keptGroups
 
@@ -163,6 +153,45 @@ public enum Installer {
         )
         try writeManifest(manifest, to: paths.manifest)
         return manifest
+    }
+
+    /// Wires the events an older blip didn't listen for yet. Returns the
+    /// ones it added; an up-to-date install is left untouched.
+    @discardableResult
+    public static func addMissingEvents(
+        paths: InstallPaths = .defaultPaths(),
+        version: String = BlipCore.version
+    ) throws -> [String] {
+        guard var manifest = readManifest(at: paths.manifest) else { throw InstallerError.noManifest }
+        let missing = BlipHookCoverage.events.filter { event in
+            !manifest.addedHooks.contains { $0.event == event }
+        }
+        guard !missing.isEmpty else { return [] }
+
+        var settings = try readSettings(at: paths.settings)
+        var hooks = (settings["hooks"] as? [String: Any]) ?? [:]
+        for event in missing {
+            let blipGroup = group(for: event, hookBinaryPath: manifest.hookBinaryPath)
+            hooks[event] = ((hooks[event] as? [Any]) ?? []) + [blipGroup]
+            manifest.addedHooks.append(try toHookEntry(event: event, group: blipGroup))
+        }
+        settings["hooks"] = hooks
+        manifest.version = version
+        try writeAtomically(json: settings, to: paths.settings)
+        try writeManifest(manifest, to: paths.manifest)
+        return missing
+    }
+
+    /// PreToolUse needs a matcher: Claude Code only invokes hooks for
+    /// tools whose name matches, and without one the hook never fires for
+    /// any tool. We scope to just the tools blip intercepts so we don't
+    /// add latency on every Bash/Read/etc.
+    private static func group(for event: String, hookBinaryPath: String) -> [String: Any] {
+        var group: [String: Any] = [
+            "hooks": [["type": "command", "command": "\(hookBinaryPath) --source claude"]]
+        ]
+        if event == "PreToolUse" { group["matcher"] = "AskUserQuestion|ExitPlanMode" }
+        return group
     }
 
     public static func uninstall(paths: InstallPaths = .defaultPaths()) throws {

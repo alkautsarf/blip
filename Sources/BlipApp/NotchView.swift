@@ -144,19 +144,18 @@ struct NotchView: View {
         if model.isOpened { openedHeader } else { closedHeader }
     }
 
+    /// Both headers show the same pet: it carries on when the notch opens.
+    private func petPose(at date: Date) -> PetPose {
+        model.pet.pose(
+            at: date, in: model.petScene(now: date),
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
+    }
+
     private var closedHeader: some View {
         ZStack {
             HStack(spacing: 6) {
-                HStack(alignment: .bottom, spacing: -6) {
-                    Pet(
-                        state: model.state,
-                        isCelebrating: model.celebrating,
-                        anySessionWorking: model.anySessionWorking,
-                        workingStoppedAt: model.workingStoppedAt,
-                        width: 28,
-                        walkRange: idlePetWalkRange,
-                        walkSpeed: 45
-                    )
+                Pet(pose: petPose, lane: model.petLane)
                     // Only the visible header should claim isSource. When the
                     // pill opens, the opened-header pet becomes the source so
                     // SwiftUI doesn't render both during the spring animation.
@@ -167,25 +166,11 @@ struct NotchView: View {
                         isSource: !model.isOpened
                     )
                     // Opt out of the ambient .animation(transitionAnimation,
-                    // value: model.state) applied to the body — without this,
+                    // value: model.state) applied to the body. Without this,
                     // Pet's position change between opened-header and closed-
                     // header layouts gets animated as a big spring, making
                     // the pet "slide in from outside" the closed pill's bounds.
                     .transaction { $0.animation = nil }
-                    // Negative spacing overlaps the pet's arm tip (col 10-11
-                    // of the typing frame) with the Laptop's keyboard deck
-                    // so the hand lands on keys instead of floating in air.
-                    if model.state == .working || model.anySessionWorking {
-                        Laptop()
-                            .transition(.asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.7, anchor: .bottom)),
-                                removal: .opacity
-                                    .combined(with: .offset(y: 8))
-                                    .combined(with: .scale(scale: 0.55, anchor: .bottom))
-                            ))
-                    }
-                }
-                .animation(.easeInOut(duration: 1.0), value: model.state == .working || model.anySessionWorking)
                 if showsSessionTag {
                     Text(model.sessionTag)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -193,7 +178,7 @@ struct NotchView: View {
                 }
                 Spacer()
             }
-            .padding(.leading, 14)
+            .padding(.leading, Self.petInset)
 
             HStack(spacing: 0) {
                 Spacer()
@@ -212,14 +197,7 @@ struct NotchView: View {
 
     private var openedHeader: some View {
         HStack(spacing: 10) {
-            HStack(alignment: .bottom, spacing: -6) {
-                Pet(
-                    state: model.state,
-                    isCelebrating: model.celebrating,
-                    anySessionWorking: model.anySessionWorking,
-                    workingStoppedAt: model.workingStoppedAt,
-                    width: 28
-                )
+            Pet(pose: petPose)
                 .matchedGeometryEffect(
                     id: "island-icon",
                     in: notchNamespace,
@@ -227,17 +205,6 @@ struct NotchView: View {
                     isSource: model.isOpened
                 )
                 .transaction { $0.animation = nil }
-                if model.state == .working || model.anySessionWorking {
-                    Laptop()
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.7, anchor: .bottom)),
-                            removal: .opacity
-                                .combined(with: .offset(y: 8))
-                                .combined(with: .scale(scale: 0.55, anchor: .bottom))
-                        ))
-                }
-            }
-            .animation(.easeInOut(duration: 0.4), value: model.state == .working || model.anySessionWorking)
             Text(openedHeaderText)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.85))
@@ -1291,26 +1258,10 @@ struct NotchView: View {
         )
     }
 
-    /// Idle wandering range — full pill width on all displays. On notched
-    /// Macs the pet passes behind the hardware cutout and reappears on
-    /// the other side (a tunnel effect). The session tag + badge hide in
-    /// idle so the full lane is free. Suppressed whenever any session is
-    /// still working so the pet stays at the laptop instead of walking
-    /// while typing.
-    private var idlePetWalkRange: CGFloat {
-        guard model.state == .idle && !model.anySessionWorking else { return 0 }
-        return Self.closedPetWalkRange(for: model)
-    }
+    /// From the closed pill's edge to the pet.
+    static let petInset: CGFloat = 14
 
-    private static func closedPetWalkRange(for model: AppModel) -> CGFloat {
-        let pillW = closedWidth(for: model)
-        let leadingPad: CGFloat = 14
-        let trailingPad: CGFloat = 14
-        let petW: CGFloat = 28
-        return max(40, pillW - leadingPad - petW - trailingPad)
-    }
-
-    private static func closedWidth(for model: AppModel) -> CGFloat {
+    static func closedWidth(for model: AppModel) -> CGFloat {
         let notchW = model.notchSize.width
         let sideLanes: CGFloat = 120
         // Peek no longer widens the pill — its message drops below in a

@@ -1,12 +1,13 @@
 // Codable types for Claude Code hook payloads delivered via stdin.
 //
-// Phase 3 wires Stop, UserPromptSubmit, SessionStart, Notification (all
+// Phase 3 wires Stop, StopFailure, UserPromptSubmit, SessionStart, Notification (all
 // fire-and-forget) plus PreToolUse for AskUserQuestion (blocking
 // request/response). Other event types are declared for completeness.
 import Foundation
 
 public enum HookEventName: String, Codable, Sendable {
     case stop                = "Stop"
+    case stopFailure         = "StopFailure"
     case userPromptSubmit    = "UserPromptSubmit"
     case sessionStart        = "SessionStart"
     case notification        = "Notification"
@@ -76,6 +77,22 @@ public struct UserPromptSubmitEvent: Codable, Sendable {
     public init(sessionId: String, cwd: String, prompt: String, tmuxPane: String? = nil) {
         self.sessionId = sessionId; self.cwd = cwd; self.prompt = prompt
         self.tmuxPane = tmuxPane
+    }
+}
+
+/// Fires instead of Stop when an API error ends the turn.
+public struct StopFailureEvent: Codable, Sendable {
+    public let sessionId: String
+    public let cwd: String
+    /// tmux pane id from `$TMUX_PANE`; nil outside tmux.
+    public var tmuxPane: String?
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case cwd
+        case tmuxPane  = "tmux_pane"
+    }
+    public init(sessionId: String, cwd: String, tmuxPane: String? = nil) {
+        self.sessionId = sessionId; self.cwd = cwd; self.tmuxPane = tmuxPane
     }
 }
 

@@ -18,6 +18,7 @@ public enum BridgeEnvelopeKind: String, Codable, Sendable {
 
 public enum HookPayload: Codable, Sendable {
     case stop(StopHookEvent)
+    case stopFailure(StopFailureEvent)
     case userPromptSubmit(UserPromptSubmitEvent)
     case sessionStart(SessionStartEvent)
     case notification(NotificationEvent)
@@ -27,7 +28,7 @@ public enum HookPayload: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case kind, payload }
     private enum Kind: String, Codable {
-        case stop, userPromptSubmit, sessionStart, notification, heartbeat
+        case stop, stopFailure, userPromptSubmit, sessionStart, notification, heartbeat
         case askUserQuestion, askUserQuestionResponse
     }
 
@@ -36,6 +37,8 @@ public enum HookPayload: Codable, Sendable {
         switch self {
         case .stop(let v):
             try c.encode(Kind.stop, forKey: .kind);                try c.encode(v, forKey: .payload)
+        case .stopFailure(let v):
+            try c.encode(Kind.stopFailure, forKey: .kind);         try c.encode(v, forKey: .payload)
         case .userPromptSubmit(let v):
             try c.encode(Kind.userPromptSubmit, forKey: .kind);    try c.encode(v, forKey: .payload)
         case .sessionStart(let v):
@@ -57,6 +60,8 @@ public enum HookPayload: Codable, Sendable {
         switch k {
         case .stop:
             self = .stop(try c.decode(StopHookEvent.self, forKey: .payload))
+        case .stopFailure:
+            self = .stopFailure(try c.decode(StopFailureEvent.self, forKey: .payload))
         case .userPromptSubmit:
             self = .userPromptSubmit(try c.decode(UserPromptSubmitEvent.self, forKey: .payload))
         case .sessionStart:

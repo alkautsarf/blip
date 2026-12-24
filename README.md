@@ -20,7 +20,7 @@ A macOS notch app for terminal-native [Claude Code](https://www.anthropic.com/cl
 - **Focus-aware suppression** — events for the pane you're already watching don't interrupt you; other sessions still surface
 - **Auto-dismiss** after 12s OR instantly when you focus the originating pane — no abandoned peeks squatting on the notch
 - **Fullscreen-aware hiding** — notch `orderOut`s when any app goes fullscreen on the same display; other displays unaffected
-- **Animated pet** with 10-activity idle rotation (wave, stretch, drowsy, curious, dance, skateboard, headphones, workout, meditation, boxing) — shuffled-deck scheduling means variety without repetition
+- **Animated pet** that shows what Claude is doing: thinking, typing, minding several sessions, waving a sign when Claude needs you, celebrating a finished turn, a dead laptop on an API error, asleep after 10 quiet minutes. In between it strolls through the notch and plays 15 idle routines (coffee, skateboard, juggling, a butterfly on its nose). Stands still with Reduce Motion on
 - **AskUserQuestion picker** intercepts the tool at the hook layer and lets you pick directly from the notch (⌃⌥ 1–8)
 - **Permission + plan-mode peeks** surface a calm notification above the closed pill
 - **Jump-to-tmux** on ⌃⌥ Enter — switches tmux session/window/pane to wherever the reply came from, then clears the notch
