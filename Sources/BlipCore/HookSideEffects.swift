@@ -90,8 +90,8 @@ public enum HookSideEffects {
     /// tmux statusline.
     public static let notifFilePath = "/tmp/claude-notif-msg.txt"
 
-    /// Composes the `[<repo> | w<N>] <msg>` line and writes it. Returns
-    /// silently on any error so a hook never fails because of this.
+    /// Composes the `[<repo> | w<N>] <msg>` line and writes it. An error
+    /// only goes to stderr, so a hook never fails because of this.
     public static func writeNotifFile(
         cwd: String,
         message: String,
@@ -104,11 +104,11 @@ public enum HookSideEffects {
         if let win = tmuxWindow, !win.isEmpty { prefix += " | w\(win)" }
         prefix += "]"
         let line = "\(prefix) \(message)\n"
-        try? line.write(
-            toFile: notifFilePath,
-            atomically: true,
-            encoding: .utf8
-        )
+        do {
+            try PrivateFile.replace(URL(fileURLWithPath: notifFilePath), with: Data(line.utf8))
+        } catch {
+            FileHandle.standardError.write(Data("[blip] can't write \(notifFilePath): \(error.localizedDescription)\n".utf8))
+        }
     }
 
     /// Looks up the current tmux window index using `$TMUX_PANE` if set

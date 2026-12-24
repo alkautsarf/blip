@@ -279,12 +279,7 @@ public enum Installer {
             withJSONObject: json,
             options: [.prettyPrinted, .sortedKeys]
         )
-        let tmp = url.appendingPathExtension("tmp")
-        try data.write(to: tmp, options: .atomic)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
-        try FileManager.default.moveItem(at: tmp, to: url)
+        try PrivateFile.update(url, with: data)
     }
 
     private static func writeManifest(_ manifest: InstallManifest, to url: URL) throws {
@@ -292,7 +287,7 @@ public enum Installer {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(manifest)
-        try data.write(to: url, options: .atomic)
+        try PrivateFile.replace(url, with: data)
     }
 
     private static func jsonObject<T: Encodable>(from value: T) throws -> [String: Any] {

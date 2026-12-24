@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-24
+
+### Fixed
+
+- **`blip install` and `blip uninstall` made `~/.claude/settings.json` readable by other accounts on the Mac.** The file now keeps the permissions it had, and a new one is private. If you installed an earlier version, check with `ls -l ~/.claude/settings.json` and run `chmod 600 ~/.claude/settings.json` if it isn't `-rw-------`.
+- The settings file is replaced in one step and only once it is safely on disk, so a crash or power loss can't leave it missing or half written. If it is a symlink, blip changes the file behind it instead of replacing the link.
+- The hook log, the debug log of hook input and the tmux statusline file in `/tmp` are now private too, and blip no longer writes through a link another account may have put there.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added
@@ -255,6 +263,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.7.1]: https://github.com/alkautsarf/blip/releases/tag/v0.7.1
 [0.7.0]: https://github.com/alkautsarf/blip/releases/tag/v0.7.0
 [0.6.1]: https://github.com/alkautsarf/blip/releases/tag/v0.6.1
 [0.6.0]: https://github.com/alkautsarf/blip/releases/tag/v0.6.0

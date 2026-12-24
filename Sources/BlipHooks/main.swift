@@ -37,18 +37,7 @@ struct BlipHooksCLI {
         // what fields Claude Code provides. Toggled via ~/.claude/.blip-stdin-debug.
         if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/.blip-stdin-debug") {
             let url = URL(fileURLWithPath: "/tmp/blip-hooks-stdin.log")
-            if let handle = try? FileHandle(forWritingTo: url) {
-                try? handle.seekToEnd()
-                handle.write(Data("=== \(Date()) ===\n".utf8))
-                handle.write(stdin)
-                handle.write(Data("\n".utf8))
-                try? handle.close()
-            } else {
-                var combined = Data("=== \(Date()) ===\n".utf8)
-                combined.append(stdin)
-                combined.append(Data("\n".utf8))
-                try? combined.write(to: url)
-            }
+            try? PrivateFile.append(Data("=== \(Date()) ===\n".utf8) + stdin + Data("\n".utf8), to: url)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: stdin) as? [String: Any] else {
@@ -313,14 +302,7 @@ struct BlipHooksCLI {
         FileHandle.standardError.write(data)
         // Also append to a debug log we can tail without going through
         // Claude Code's stderr capture.
-        let url = URL(fileURLWithPath: "/tmp/blip-hooks-debug.log")
-        if let handle = try? FileHandle(forWritingTo: url) {
-            try? handle.seekToEnd()
-            handle.write(data)
-            try? handle.close()
-        } else {
-            try? data.write(to: url)
-        }
+        try? PrivateFile.append(data, to: URL(fileURLWithPath: "/tmp/blip-hooks-debug.log"))
     }
 }
 
