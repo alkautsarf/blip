@@ -57,7 +57,9 @@ final class BridgeListener {
         case .stopFailure(let event):       model.apply(failure: event)
         case .userPromptSubmit(let event):  model.apply(prompt: event)
         case .sessionStart(let event):      model.apply(sessionStart: event)
-        case .notification(let event):      model.apply(notification: event)
+        case .notification(var event):
+            event.tmuxPane = model.sessions.ownPane(event.tmuxPane, of: event.sessionId)
+            model.apply(notification: event)
         case .heartbeat(let event):         model.apply(heartbeat: event)
         case .askUserQuestion:              break
         case .askUserQuestionResponse:      break
@@ -94,8 +96,13 @@ final class BridgeListener {
 
     // MARK: - Handlers
 
-    private func handleStop(_ event: StopHookEvent) {
+    private func handleStop(_ hookEvent: StopHookEvent) {
         let model = self.model
+        // Looking at a background worker's inherited pane isn't looking
+        // at the worker.
+        var ownEvent = hookEvent
+        ownEvent.tmuxPane = model.sessions.ownPane(hookEvent.tmuxPane, of: hookEvent.sessionId)
+        let event = ownEvent
         let tokenCounter = self.tokenCounter
         Task.detached(priority: .userInitiated) {
             // Prefer Claude's authoritative `last_assistant_message` — no

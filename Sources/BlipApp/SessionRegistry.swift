@@ -37,9 +37,9 @@ final class SessionRegistry: ObservableObject {
         /// and the fast path must not resurrect it as working. Nil
         /// until the first Stop fires.
         var lastStopAt: Date?
-        /// Most recent tmux pane id the hook fired from (e.g. "%42").
-        /// Used by focus-aware notch suppression — lets us compare
-        /// against tmux's currently-active pane at notify time.
+        /// The pane the session runs in, a `TerminalPane` id: "%42" in
+        /// tmux, "block:…" in Rex. Decides where a jump goes and whether
+        /// the user is already looking at the session.
         var tmuxPane: String?
         /// OS pid of the Claude CLI process backing this session.
         /// Populated by the scan + periodic reconcile. Nil until we
@@ -60,6 +60,14 @@ final class SessionRegistry: ObservableObject {
         /// True for a session served by the `claude rc` in its pane.
         /// Several can share that pane, and its pid isn't theirs.
         var isHosted: Bool = false
+
+        /// Follows a session resumed in another pane. Its process is a
+        /// new one there.
+        mutating func move(to pane: String?) {
+            guard let pane, pane != tmuxPane else { return }
+            tmuxPane = pane
+            pid = nil
+        }
 
         /// Row identity in the overview. Unlike `id`, it survives a
         /// scan placeholder being replaced by the real session.
@@ -82,6 +90,17 @@ final class SessionRegistry: ObservableObject {
     /// Lets rows and headers created between ticks start with the right
     /// label instead of flashing the folder name.
     private var chosenNames: [String: String] = [:]
+
+    /// Background sessions as of the last reconcile.
+    private var workerIds: Set<String> = []
+
+    /// Panes running `claude attach`, by the id it was given.
+    private var attachViews: [String: String] = [:]
+
+    /// The pane already showing a background session, if any.
+    func attachView(of sessionId: String) -> String? {
+        attachViews.first { sessionId.hasPrefix($0.key) }?.value
+    }
 
     /// Fallback labels by cwd. Finding the repo runs `git`, too costly
     /// to repeat for every unnamed session on every tick.
@@ -313,17 +332,18 @@ final class SessionRegistry: ObservableObject {
         // If we already created a scan-placeholder for this pane, drop
         // it — the real session takes over. Otherwise the same session
         // shows up twice in the overview (once synthetic, once real).
+        let tmuxPane = ownPane(tmuxPane, of: sessionId)
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.lastPing = now
-            if let tmuxPane { e.tmuxPane = tmuxPane }
+            e.move(to: tmuxPane)
             if e.transcriptPath == nil {
                 e.transcriptPath = Self.transcriptPath(sessionId: sessionId, cwd: cwd)
             }
         }
     }
 
-    /// One tmux pane discovered by the periodic scan. `displayTag` lets
+    /// One tmux or Rex pane discovered by the periodic scan. `displayTag` lets
     /// the scanner override the row's label (e.g. tag a `claude agents`
     /// dashboard as "agents" instead of the cwd basename); regular
     /// sessions pass nil and get the basename treatment.
@@ -335,6 +355,9 @@ final class SessionRegistry: ObservableObject {
         /// A `claude rc` window: no row of its own, but the sessions it
         /// serves fire hooks from this pane.
         var isHost: Bool = false
+        /// A `claude attach` view: the (short) id of the background
+        /// session it shows, which has a row of its own.
+        var attachedWorker: String?
     }
 
     /// Seed a placeholder entry for a tmux pane running Claude that
@@ -410,9 +433,26 @@ final class SessionRegistry: ObservableObject {
         filesReadAt: Date = Date(),
         at now: Date = Date()
     ) {
-        let paneById = Dictionary(uniqueKeysWithValues: panes.map { ($0.paneId, $0) })
-        let liveWorkerIds = daemonState.workerIds
         let fileByPid = Dictionary(sessionFiles.map { ($0.pid, $0) }, uniquingKeysWith: { $1 })
+        attachViews = Dictionary(
+            panes.compactMap { p in p.attachedWorker.map { ($0, p.paneId) } }, uniquingKeysWith: { first, _ in first }
+        )
+        let (panes, moved) = Self.withoutMovedSessions(panes.filter { $0.attachedWorker == nil }, fileByPid: fileByPid)
+        // A placeholder has nothing worth taking along: the scan below
+        // makes a new one where it is needed.
+        entries.removeAll { Self.isSynthetic($0.id) && $0.tmuxPane.map { moved[$0] != nil } == true }
+        for idx in entries.indices where entries[idx].lastPing <= filesReadAt {
+            guard let move = entries[idx].tmuxPane.flatMap({ moved[$0] }), move.sessionId == entries[idx].id else { continue }
+            entries[idx].move(to: move.newPane)
+        }
+        let paneById = Dictionary(panes.map { ($0.paneId, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveWorkerIds = daemonState.workerIds
+        // One resumed in a pane while still on the roster runs there.
+        workerIds = liveWorkerIds.subtracting(panes.compactMap { fileByPid[$0.pid]?.sessionId })
+        for idx in entries.indices where workerIds.contains(entries[idx].id) && entries[idx].tmuxPane != nil {
+            entries[idx].tmuxPane = nil
+            entries[idx].pid = nil
+        }
         let fileById = Dictionary(sessionFiles.map { ($0.sessionId, $0) }, uniquingKeysWith: { $1 })
         let liveSessionIds = Set(sessionFiles.filter { Self.isProcessAlive($0.pid) }.map(\.sessionId))
         chosenNames = Dictionary(
@@ -421,7 +461,10 @@ final class SessionRegistry: ObservableObject {
         )
         entries.removeAll { e in
             if let pane = e.tmuxPane {
-                guard let live = paneById[pane] else { return true }
+                guard let live = paneById[pane] else {
+                    // Left out above, but used since the files were read.
+                    return moved[pane] == nil || e.lastPing <= filesReadAt
+                }
                 // Served by `claude rc`: the pane's pid and cwd are the
                 // server's, so go by the session's own file.
                 if live.isHost { return e.lastPing <= filesReadAt && !liveSessionIds.contains(e.id) }
@@ -471,6 +514,34 @@ final class SessionRegistry: ObservableObject {
         }
         synthesizeBackgroundEntries(from: daemonState, at: now)
         relabel(paneById: paneById, fileByPid: fileByPid, agentsNames: daemonState.namesById)
+    }
+
+    /// A session on its way from one terminal to another can be open in
+    /// both for a while. It is one session, in the pane last used. Also
+    /// returns, by pane left out, which session went where.
+    private static func withoutMovedSessions(
+        _ panes: [ScannedPane], fileByPid: [Int: SessionFile]
+    ) -> (panes: [ScannedPane], moved: [String: (sessionId: String, newPane: String)]) {
+        var newest: [String: (pane: ScannedPane, usedAt: Date)] = [:]
+        for pane in panes where !pane.isHost {
+            guard let file = fileByPid[pane.pid] else { continue }
+            if let known = newest[file.sessionId], known.usedAt > file.lastUsedAt { continue }
+            newest[file.sessionId] = (pane, file.lastUsedAt)
+        }
+        var moved: [String: (sessionId: String, newPane: String)] = [:]
+        let kept = panes.filter { pane in
+            guard !pane.isHost, let file = fileByPid[pane.pid], let new = newest[file.sessionId]?.pane.paneId, new != pane.paneId
+            else { return true }
+            moved[pane.paneId] = (file.sessionId, new)
+            return false
+        }
+        return (kept, moved)
+    }
+
+    /// Background workers inherit the pane their supervisor was started
+    /// from, but don't run in it.
+    func ownPane(_ pane: String?, of sessionId: String) -> String? {
+        workerIds.contains(sessionId) ? nil : pane
     }
 
     /// Create a registry entry for every roster worker that hasn't
@@ -637,12 +708,13 @@ final class SessionRegistry: ObservableObject {
     func recordPromptSubmit(sessionId: String, cwd: String, tmuxPane: String? = nil, at now: Date = Date()) {
         // Real session id takes over from any scan-placeholder for the
         // same pane so we don't double-list it.
+        let tmuxPane = ownPane(tmuxPane, of: sessionId)
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = true
             e.reportedBusy = nil
             e.lastPing = now
-            if let tmuxPane { e.tmuxPane = tmuxPane }
+            e.move(to: tmuxPane)
             if e.transcriptPath == nil {
                 e.transcriptPath = Self.transcriptPath(sessionId: sessionId, cwd: cwd)
             }
@@ -654,12 +726,13 @@ final class SessionRegistry: ObservableObject {
     /// (autonomous /loop runs, MCP inbound messages, scheduled tasks —
     /// all of which go straight to tool use with no user prompt hook).
     func touch(sessionId: String, cwd: String, tmuxPane: String? = nil, at now: Date = Date()) {
+        let tmuxPane = ownPane(tmuxPane, of: sessionId)
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = true
             e.reportedBusy = nil
             e.lastPing = now
-            if let tmuxPane { e.tmuxPane = tmuxPane }
+            e.move(to: tmuxPane)
             if e.transcriptPath == nil {
                 e.transcriptPath = Self.transcriptPath(sessionId: sessionId, cwd: cwd)
             }
@@ -679,6 +752,7 @@ final class SessionRegistry: ObservableObject {
         cumulativeOutputTokens: Int,
         at now: Date = Date()
     ) -> Bool {
+        let tmuxPane = ownPane(tmuxPane, of: sessionId)
         replaceSynthetic(forPane: tmuxPane)
         var crossedMilestone = false
         upsert(id: sessionId, cwd: cwd) { e in
@@ -688,7 +762,7 @@ final class SessionRegistry: ObservableObject {
             e.lastTurnText = lastTurnText
             e.lastPing = now
             e.lastStopAt = now
-            if let tmuxPane { e.tmuxPane = tmuxPane }
+            e.move(to: tmuxPane)
 
             let newBucket = cumulativeOutputTokens / Self.milestoneStep
             if newBucket > e.lastMilestoneBucket {
@@ -702,6 +776,7 @@ final class SessionRegistry: ObservableObject {
 
     /// The turn ended in an API error: no reply to show, no longer working.
     func recordFailure(sessionId: String, cwd: String, tmuxPane: String? = nil, at now: Date = Date()) {
+        let tmuxPane = ownPane(tmuxPane, of: sessionId)
         replaceSynthetic(forPane: tmuxPane)
         upsert(id: sessionId, cwd: cwd) { e in
             e.working = false
@@ -710,7 +785,7 @@ final class SessionRegistry: ObservableObject {
             e.lastTurnText = ""
             e.lastPing = now
             e.lastStopAt = now
-            if let tmuxPane { e.tmuxPane = tmuxPane }
+            e.move(to: tmuxPane)
         }
     }
 
@@ -751,7 +826,8 @@ final class SessionRegistry: ObservableObject {
         return rows.values.sorted { a, b in
             let aWorking = activeIds.contains(a.id), bWorking = activeIds.contains(b.id)
             if aWorking != bWorking { return aWorking }
-            let aRank = rank[a.rowKey] ?? .max, bRank = rank[b.rowKey] ?? .max
+            // By id too: the row of a session that changed panes stays put.
+            let aRank = rank[a.rowKey] ?? rank[a.id] ?? .max, bRank = rank[b.rowKey] ?? rank[b.id] ?? .max
             if aRank != bRank { return aRank < bRank }
             if a.lastPing != b.lastPing { return a.lastPing > b.lastPing }
             return a.rowKey < b.rowKey

@@ -160,41 +160,13 @@ public enum ClaudeBinary {
 // MARK: - Shell-out + parsing (kept separate so tests can mock either layer)
 
 public enum TmuxShell {
-    /// Direct path, which saves an extra `env` launch on every scan.
-    private static let binary = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"]
-        .first { FileManager.default.isExecutableFile(atPath: $0) }
+    private static let tool = CommandLineTool("tmux", candidates: ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"])
 
-    public static func run(_ args: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: binary ?? "/usr/bin/env")
-        process.arguments = (binary == nil ? ["tmux"] : []) + args
+    public static func run(_ args: [String]) throws -> String { try tool.run(args) }
 
-        // launchd spawns us with a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin)
-        // and tmux lives under /opt/homebrew/bin (Apple Silicon) or
-        // /usr/local/bin (Intel). Prepend both so `env tmux` resolves
-        // regardless of whether we were started by launchctl or a shell.
-        var env = ProcessInfo.processInfo.environment
-        let existing = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + existing
-        process.environment = env
-
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        try process.run()
-        // Drain stdout before waitUntilExit to avoid the pipe-buffer
-        // deadlock: `tmux list-panes -a` on a heavily-populated server
-        // can exceed the 64KB pipe buffer, at which point tmux blocks
-        // on write and waitUntilExit never returns.
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-            let errMsg = String(data: errData, encoding: .utf8) ?? "(no stderr)"
-            throw BridgeError.sendFailed("tmux \(args.joined(separator: " ")) failed: \(errMsg)")
-        }
-        return String(data: data, encoding: .utf8) ?? ""
+    /// Whether anyone has a tmux client open.
+    public static func hasClient() -> Bool {
+        (try? run(["list-clients", "-F", "#{client_name}"])).map { !$0.isEmpty } ?? false
     }
 }
 

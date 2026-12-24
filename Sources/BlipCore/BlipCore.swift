@@ -3,5 +3,5 @@
 import Foundation
 
 public enum BlipCore {
-    public static let version = "0.7.1"
+    public static let version = "0.8.0"
 }

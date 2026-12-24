@@ -6,6 +6,7 @@
 // handlers and BridgeListener are responsible for mutating model state.
 import SwiftUI
 import AppKit
+import BlipCore
 
 // MARK: - Motion curves
 // Cohesive tuning so every transition reads like the same device —
@@ -350,9 +351,17 @@ struct NotchView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
+            // Where a jump goes. A background session is in no terminal.
+            if let pane = entry.tmuxPane {
+                Text(TerminalPane.terminalName(of: pane))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(focused ? 0.5 : 0.38))
+            }
             Text(status.label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(status.color.opacity(focused ? 0.95 : 0.75))
+                // The widest label fits, so the terminals line up.
+                .frame(width: 46, alignment: .trailing)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

@@ -17,6 +17,10 @@ public struct SessionFile: Equatable, Sendable {
     /// status we don't know, so callers use their own detection.
     public let isBusy: Bool?
     public let startedAt: Date
+    /// When the user last did something with the session in this process:
+    /// opened it (later than its start after `/resume` or `/clear`) or
+    /// sent a prompt.
+    public let lastUsedAt: Date
     /// The config dir the session runs with; its transcripts live here.
     public let configDir: String
 
@@ -26,6 +30,7 @@ public struct SessionFile: Equatable, Sendable {
         chosenName: String?,
         isBusy: Bool? = nil,
         startedAt: Date = .distantPast,
+        lastUsedAt: Date? = nil,
         configDir: String = NSHomeDirectory() + "/.claude"
     ) {
         self.pid = pid
@@ -33,6 +38,7 @@ public struct SessionFile: Equatable, Sendable {
         self.chosenName = chosenName
         self.isBusy = isBusy
         self.startedAt = startedAt
+        self.lastUsedAt = lastUsedAt ?? startedAt
         self.configDir = configDir
     }
 
@@ -54,12 +60,14 @@ public struct SessionFile: Equatable, Sendable {
         case "idle", "shell": isBusy = false
         default:              isBusy = nil
         }
+        func date(_ key: String) -> Date? { (json[key] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
         return SessionFile(
             pid: pid,
             sessionId: sessionId,
             chosenName: chosenName,
             isBusy: isBusy,
-            startedAt: (json["startedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? .distantPast,
+            startedAt: date("startedAt") ?? .distantPast,
+            lastUsedAt: [date("startedAt"), date("sessionSince"), date("promptedAt")].compactMap { $0 }.max(),
             configDir: configDir
         )
     }

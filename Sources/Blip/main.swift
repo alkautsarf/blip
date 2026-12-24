@@ -71,7 +71,7 @@ enum Help {
           config reset       restore defaults
 
         Diagnostics:
-          doctor             health checklist (hook, socket, tmux, accessibility, sounds)
+          doctor             health checklist (hook, socket, terminals, accessibility, sounds)
           log                tail ~/Library/Logs/blip.log
           help               this message
 

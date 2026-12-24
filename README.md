@@ -16,14 +16,14 @@ A macOS notch app for terminal-native [Claude Code](https://www.anthropic.com/cl
 
 - **Live preview** of Claude's last reply in the notch, with rich markdown — H1/H2/H3 hierarchy with accent bars, 15pt body at 1.45× line-spacing, inline code pills, language-tagged fenced code blocks, blockquote borders, tables, refined bullets
 - **Carousel stack** when multiple concurrent sessions finish within a 30-second window — navigate with ⌃⌥ J/K, jump to any with ⌃⌥ Enter
-- **Sessions overview** (⌃⌥ L) — pull-UI list of every live Claude session by name (`--name` or `/rename`; the repo name otherwise), working sessions first; seeds from a tmux+pid scan so pre-existing panes are visible immediately
+- **Sessions overview** (⌃⌥ L): pull-UI list of every live Claude session by name (`--name` or `/rename`; the repo name otherwise), working sessions first; seeds from a scan of tmux and Rex panes so pre-existing sessions are visible immediately
 - **Focus-aware suppression** — events for the pane you're already watching don't interrupt you; other sessions still surface
 - **Auto-dismiss** after 12s OR instantly when you focus the originating pane — no abandoned peeks squatting on the notch
 - **Fullscreen-aware hiding** — notch `orderOut`s when any app goes fullscreen on the same display; other displays unaffected
 - **Animated pet** that shows what Claude is doing: thinking, typing, minding several sessions, waving a sign when Claude needs you, celebrating a finished turn, a dead laptop on an API error, asleep after 10 quiet minutes. In between it strolls through the notch and plays 15 idle routines (coffee, skateboard, juggling, a butterfly on its nose). Stands still with Reduce Motion on
 - **AskUserQuestion picker** intercepts the tool at the hook layer and lets you pick directly from the notch (⌃⌥ 1–8)
 - **Permission + plan-mode peeks** surface a calm notification above the closed pill
-- **Jump-to-tmux** on ⌃⌥ Enter — switches tmux session/window/pane to wherever the reply came from, then clears the notch
+- **Jump** on ⌃⌥ Enter: selects the tmux pane or Rex tab the reply came from, brings its terminal app to the front, then clears the notch
 
 ---
 
@@ -75,7 +75,7 @@ All chords use `⌃⌥` (Control+Option) as the base.
 | Chord | Action |
 |---|---|
 | `⌃⌥ Space` | expand preview → full reply (only when reply is truncated) |
-| `⌃⌥ Enter` | jump to originating tmux pane (or confirm picker option) |
+| `⌃⌥ Enter` | jump to the originating tmux pane or Rex tab (or confirm picker option) |
 | `⌃⌥ X` | dismiss the notch (`⌃⌥ Esc` also works as a non-letter fallback) |
 | `⌃⌥ L` | toggle sessions overview |
 | `⌃⌥ 1`–`8` | direct pick during `AskUserQuestion` |
@@ -132,6 +132,10 @@ Lives at `~/.config/blip/config.json`. Missing file or missing keys fall back to
 | `personalName` | any string | Your display name. Used to compose the default stop fallback as `"{personalName}, your turn"` when `stopFallbackMessage` is empty. |
 
 ---
+
+## Rex integration
+
+Claude sessions in [Rex](https://www.superlogical.com/rex) tabs work next to tmux ones, with nothing to set up. blip knows a pane by the `REX_BLOCK` Rex sets in it, and jumps with the `rex` command. For that, keep Remote Control on in Rex's settings; without it a jump only brings Rex to the front. A session you close in tmux and resume in Rex stays one row. Background-agent rows open in a new Rex tab when Rex is in front, or when no tmux client is open.
 
 ## Tmux integration
 
@@ -231,7 +235,7 @@ Works on both notched MacBooks (MBP 14/16 M-series) and external displays withou
 | Preview stays stale | Old BlipApp still running | `blip restart` |
 | Everything broken | Hook contamination | `blip uninstall && blip install && blip restart` |
 
-`blip doctor` is the catchall — it reports install state, hook wiring, sound file presence, socket reachability, and tmux detection.
+`blip doctor` is the catchall: it reports install state, hook wiring, sound file presence, socket reachability, and tmux or Rex detection.
 
 ---
 

@@ -1,4 +1,4 @@
-// Answers "is the user currently looking at this session's tmux pane?"
+// Answers "is the user currently looking at this session's pane?"
 // Used to suppress the notch preview for a session when the user is
 // already watching it — other-session events still fire normally.
 //
@@ -6,6 +6,7 @@
 //   1. macOS frontmost app is a known terminal emulator, AND
 //   2. the given tmux pane_id is the active pane of the active window
 //      of an attached client.
+// For a pane in Rex: Rex is frontmost and shows that pane.
 //
 // tmux query is the cheapest ground truth we have: `tmux list-panes -a`
 // returns one row per pane with flags we can filter directly, avoiding
@@ -29,20 +30,21 @@ enum TerminalFocusDetector {
         "com.github.wez.wezterm",
     ]
 
-    /// True when a known terminal app holds focus on macOS. Must run on
+    /// True when the terminal app of that pane holds focus on macOS. Must run on
     /// the main actor (NSWorkspace).
     @MainActor
-    static func isTerminalFrontmost() -> Bool {
+    static func isTerminalFrontmost(forPane paneId: String) -> Bool {
         guard let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
             return false
         }
-        return terminalBundles.contains(bundle)
+        return TerminalPane.isRex(paneId) ? bundle == RexClient.bundleIdentifier : terminalBundles.contains(bundle)
     }
 
     /// True when `paneId` is the active pane of the active window on an
-    /// attached tmux client. Safe to call from a detached Task.
+    /// attached tmux client, or the pane Rex shows. Safe to call from a detached Task.
     static func isPaneFocused(paneId: String) -> Bool {
         guard !paneId.isEmpty else { return false }
+        if TerminalPane.isRex(paneId) { return RexClient.live.isFocused(block: paneId) }
         let text = (try? TmuxShell.run([
             "list-panes", "-a",
             "-F", "#{pane_id} #{pane_active} #{window_active} #{session_attached}",
@@ -70,7 +72,7 @@ enum TerminalFocusDetector {
     @MainActor
     static func shouldSuppress(paneId: String?) async -> Bool {
         guard let paneId, !paneId.isEmpty else { return false }
-        guard isTerminalFrontmost() else { return false }
+        guard isTerminalFrontmost(forPane: paneId) else { return false }
         return await Task.detached(priority: .userInitiated) {
             isPaneFocused(paneId: paneId)
         }.value

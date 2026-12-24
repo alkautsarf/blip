@@ -153,10 +153,18 @@ final class AppModel: ObservableObject {
     /// The focused row, by `rowKey` so the focus stays on its session
     /// when the order changes.
     @Published private var focusedSessionKey: String?
+    /// The session behind that row, to find it again in another pane.
+    private var focusedSessionId: String?
     private var focusedSessionPosition: Int = 0
 
     func focusedSessionIndex(in list: [SessionRegistry.Entry]) -> Int {
-        list.firstIndex { $0.rowKey == focusedSessionKey } ?? 0
+        list.firstIndex { $0.id == focusedSessionId } ?? list.firstIndex { $0.rowKey == focusedSessionKey } ?? 0
+    }
+
+    private func focusSession(_ entry: SessionRegistry.Entry, at position: Int) {
+        focusedSessionKey = entry.rowKey
+        focusedSessionId = entry.id
+        focusedSessionPosition = position
     }
 
     /// Call after a reconcile: if the focused session is gone, focus
@@ -164,12 +172,10 @@ final class AppModel: ObservableObject {
     func refreshSessionFocus() {
         guard state == .sessions else { return }
         let list = sessionsOverview
-        if let idx = list.firstIndex(where: { $0.rowKey == focusedSessionKey }) {
-            focusedSessionPosition = idx
-        } else if !list.isEmpty {
-            focusedSessionPosition = min(focusedSessionPosition, list.count - 1)
-            focusedSessionKey = list[focusedSessionPosition].rowKey
-        }
+        guard !list.isEmpty else { return }
+        let known = list.contains { $0.id == focusedSessionId || $0.rowKey == focusedSessionKey }
+        let idx = known ? focusedSessionIndex(in: list) : min(focusedSessionPosition, list.count - 1)
+        focusSession(list[idx], at: idx)
     }
     var hidesClosedSurfaceChrome: Bool { state == .dormant }
     var hasClosedPresence: Bool { !hidesClosedSurfaceChrome }
@@ -343,8 +349,7 @@ final class AppModel: ObservableObject {
             let n = list.count
             guard n > 0 else { return }
             let next = ((focusedSessionIndex(in: list) + delta) % n + n) % n
-            focusedSessionKey = list[next].rowKey
-            focusedSessionPosition = next
+            focusSession(list[next], at: next)
         default:
             let n = displayedOptions.count
             guard n > 0 else { return }
@@ -363,9 +368,11 @@ final class AppModel: ObservableObject {
         let list = sessionsOverview
         guard !list.isEmpty else { return }
         let byRecency = SessionRegistry.overviewOrder(list, activeIds: [], rank: [:])
-        for (rank, entry) in byRecency.enumerated() { sessionsRank[entry.rowKey] = rank }
-        focusedSessionKey = list[0].rowKey
-        focusedSessionPosition = 0
+        for (rank, entry) in byRecency.enumerated() {
+            sessionsRank[entry.rowKey] = rank
+            sessionsRank[entry.id] = rank
+        }
+        focusSession(list[0], at: 0)
         measuredPreviewHeight = 0
         state = .sessions
     }
@@ -401,12 +408,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Pane to jump to when the surfaced session has already left the
-    /// registry (a finished `claude -p` child, or one replaced by
-    /// /clear). Its cwd can't tell apart sessions sharing a repo.
+    /// Pane to jump to without an entry: the surfaced session has already
+    /// left the registry (a finished `claude -p` child, or one replaced by
+    /// /clear), or the notch is closed and the last session is meant. A
+    /// cwd can't tell apart sessions sharing a repo.
     var orphanedJumpPane: String? {
         switch state {
         case .preview, .expand, .peek: return currentJumpEntry() == nil ? lastTmuxPane : nil
+        case .idle, .working:          return lastSessionId.flatMap { sessions.entry(forId: $0)?.tmuxPane }
         default:                       return nil
         }
     }

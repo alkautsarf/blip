@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- **Sessions in the Rex terminal work like those in tmux**, side by side: they are listed, the jump key selects their tab and brings Rex to the front, and a reply you are already looking at doesn't open the notch. A session closed in tmux and resumed in Rex, or the other way round, stays one row. The jump needs Remote Control in Rex's settings; without it, it only brings Rex to the front.
+- Each row in the sessions overview says whether the session runs in `rex` or `tmux`, which is where a jump goes.
+- Background-agent rows open in a new Rex tab when Rex is in front, or when no tmux client is open.
+- `blip doctor` checks for tmux or Rex, not only tmux.
+
+### Fixed
+
+- A `claude` started from another folder than `~/.local/bin`, such as a wrapper, was missing from the list until it sent its first event, and then dropped again.
+- With the notch closed, the jump key goes to the pane of the last session. It used to look for its folder, which several sessions can share.
+- Jumping to a background agent that is already open in a `claude attach` view goes to that view instead of opening another one.
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed
@@ -263,6 +278,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.8.0]: https://github.com/alkautsarf/blip/releases/tag/v0.8.0
 [0.7.1]: https://github.com/alkautsarf/blip/releases/tag/v0.7.1
 [0.7.0]: https://github.com/alkautsarf/blip/releases/tag/v0.7.0
 [0.6.1]: https://github.com/alkautsarf/blip/releases/tag/v0.6.1

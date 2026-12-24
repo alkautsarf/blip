@@ -203,16 +203,14 @@ struct BlipHooksCLI {
 
     // MARK: - ExitPlanMode (TUI-authoritative; notch just peeks a hint)
 
-    /// Reads `$TMUX_PANE` from the hook subprocess env (inherited from
-    /// the originating pane). Nil outside tmux or when the var is empty.
-    private static func currentTmuxPane() -> String? {
-        ProcessInfo.processInfo.environment["TMUX_PANE"].flatMap {
-            $0.isEmpty ? nil : $0
-        }
+    /// The pane the session runs in: the hook inherits Claude's
+    /// environment. Nil outside tmux and Rex.
+    private static func currentPane() -> String? {
+        TerminalPane.id(in: ProcessInfo.processInfo.environment)
     }
 
     private static func forwardPlanApprovalNotice(json: [String: Any]) {
-        let pane = currentTmuxPane()
+        let pane = currentPane()
         let notif = NotificationEvent(
             sessionId: (json["session_id"] as? String) ?? "",
             cwd: (json["cwd"] as? String) ?? "",
@@ -230,7 +228,7 @@ struct BlipHooksCLI {
     // MARK: - Heartbeat (pure liveness signal — no UI surface)
 
     private static func forwardHeartbeat(json: [String: Any]) {
-        let pane = currentTmuxPane()
+        let pane = currentPane()
         let beat = SessionHeartbeatEvent(
             sessionId: (json["session_id"] as? String) ?? "",
             cwd: (json["cwd"] as? String) ?? "",
@@ -267,7 +265,7 @@ struct BlipHooksCLI {
     // MARK: - Envelope construction (events only — commands built inline)
 
     private static func buildEventEnvelope(eventName: HookEventName, payload: Data) throws -> BridgeEnvelope {
-        let pane = currentTmuxPane()
+        let pane = currentPane()
         switch eventName {
         case .stop:
             var event = try JSONDecoder().decode(StopHookEvent.self, from: payload)

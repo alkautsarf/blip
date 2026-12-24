@@ -14,7 +14,7 @@ enum Doctor {
         check("Socket exists", checkSocket)
         check("Hook installed in settings.json", checkInstalled)
         check("Bridge is reachable", checkBridge)
-        check("tmux is running", checkTmux)
+        check("tmux or Rex is running", checkTerminals)
         check("Accessibility permission granted", checkAccessibility)
         check("Sound files present", checkSoundFiles)
         check("Flag files", checkFlagFiles)
@@ -88,20 +88,15 @@ enum Doctor {
         }
     }
 
-    private static func checkTmux() -> Result {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["tmux", "info"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            if process.terminationStatus == 0 {
-                return Result(ok: true, detail: "")
-            }
-        } catch {}
-        return Result(ok: false, detail: "tmux not running — jump-to-tmux won't work until you start one")
+    private static func checkTerminals() -> Result {
+        let running = [
+            (try? TmuxShell.run(["info"])) != nil ? "tmux" : nil,
+            RexClient.live.isRunning() ? "Rex" : nil,
+        ].compactMap { $0 }
+        guard !running.isEmpty else {
+            return Result(ok: false, detail: "neither is running, so there is nothing to jump to")
+        }
+        return Result(ok: true, detail: running.joined(separator: ", "))
     }
 
     private static func checkAccessibility() -> Result {

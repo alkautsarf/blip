@@ -21,12 +21,15 @@ final class BlipAppDelegate: NSObject, NSApplicationDelegate {
         Task.detached(priority: .utility) {
             let panes = ClaudePaneScan.claudePanes().map { p -> SessionRegistry.ScannedPane in
                 let displayTag: String? = p.role == .agentView ? "agents" : nil
+                var worker: String?
+                if case .attached(let id) = p.role { worker = id }
                 return SessionRegistry.ScannedPane(
                     paneId: p.paneId,
                     pid: p.pid,
                     cwd: p.cwd,
                     displayTag: displayTag,
-                    isHost: p.role == .remoteControl
+                    isHost: p.role == .remoteControl,
+                    attachedWorker: worker
                 )
             }
             // `claude agents` (CC 2.1.139+) background sessions don't
