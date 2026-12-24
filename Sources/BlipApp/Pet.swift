@@ -584,7 +584,6 @@ struct Pet: View {
     /// The rest-at-home beat at script boundaries now carries the longer
     /// breathing pause that old symmetric dwells used to provide.
     var edgeDwell: Double = 2.0
-    var isAnimating: Bool = true
 
     private var cellSize: CGFloat { width / CGFloat(PetFrame.cols) }
     private var boxHeight: CGFloat { cellSize * CGFloat(PetFrame.height) }
@@ -616,17 +615,20 @@ struct Pet: View {
     @State private var entryOpacity: Double = 1.0
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / walkFPS, paused: !shouldAnimate)) { ctx in
-            let pose = resolvePose(at: ctx.date)
-            let (walkX, facingRight) = resolveTraversal(at: ctx.date)
-            let bounceY = resolveBounce(at: ctx.date, pose: pose)
-            let frame = PetFrames.frame(for: pose)
-            PetFrameView(frame: frame, cell: cellSize)
-                .frame(width: width, height: boxHeight)
-                .scaleEffect(x: facingRight ? 1 : -1, y: 1, anchor: .center)
-                .offset(x: walkX, y: bounceY)
-                .opacity(entryOpacity)
+        SpriteView(size: CGSize(width: width, height: boxHeight), fps: walkFPS) { date in
+            let pose = resolvePose(at: date)
+            let (walkX, facingRight) = resolveTraversal(at: date)
+            return Sprite(
+                name: pose.rawValue,
+                x: walkX,
+                y: resolveBounce(at: date, pose: pose),
+                mirrored: !facingRight
+            )
+        } picture: { sprite in
+            AnyView(PetFrameView(frame: PetFrames.frame(for: PetPose(rawValue: sprite.name) ?? .idle), cell: cellSize))
         }
+        .frame(width: width, height: boxHeight)
+        .opacity(entryOpacity)
         // Outer frame reserves width + walkRange so the traversing pet doesn't
         // overflow and overlap its HStack neighbors. Leading alignment keeps
         // x=0 at the left edge of the reserved band.
@@ -657,12 +659,6 @@ struct Pet: View {
         withAnimation(.easeInOut(duration: 0.55).delay(0.35)) {
             entryOpacity = 1
         }
-    }
-
-    private var shouldAnimate: Bool {
-        // Every state now has some motion — keep the timeline running always.
-        guard isAnimating else { return false }
-        return true
     }
 
     /// Pet walks whenever the caller provides a non-zero range. States that
@@ -1197,73 +1193,81 @@ struct Laptop: View {
     var cell: CGFloat = 2.3
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.3)) { ctx in
-            Canvas { context, _ in
-                let orange = Color(red: 0.94, green: 0.47, blue: 0.35)
-                let codeColor = orange.opacity(0.55)
+        let size = CGSize(width: 8 * cell, height: 5.3 * cell)
+        SpriteView(size: size, fps: 2) { date in
+            Sprite(name: "laptop\(Int(date.timeIntervalSinceReferenceDate * 2) % 4)")
+        } picture: { sprite in
+            AnyView(picture(step: Int(String(sprite.name.last!))!))
+        }
+        .frame(width: size.width, height: size.height)
+    }
 
-                // Screen: right side, standing vertically (cols 4-7, rows 0-3).
-                let screen = CGRect(
-                    x: 4 * cell, y: 0,
-                    width: 4 * cell, height: 4 * cell
+    /// One of the 4 steps of the typing loop.
+    private func picture(step: Int) -> some View {
+        Canvas { context, _ in
+            let orange = Color(red: 0.94, green: 0.47, blue: 0.35)
+            let codeColor = orange.opacity(0.55)
+
+            // Screen: right side, standing vertically (cols 4-7, rows 0-3).
+            let screen = CGRect(
+                x: 4 * cell, y: 0,
+                width: 4 * cell, height: 4 * cell
+            )
+            context.fill(Path(screen), with: .color(Color(white: 0.14)))
+
+            // Inner bezel.
+            let bezel = CGRect(
+                x: 4.3 * cell, y: 0.3 * cell,
+                width: 3.4 * cell, height: 3.4 * cell
+            )
+            context.fill(Path(bezel), with: .color(Color(white: 0.08)))
+
+            // Code lines: 2 static + 1 growing line with cursor.
+            let line1 = CGRect(
+                x: 4.5 * cell, y: 0.7 * cell,
+                width: cell * 1.8, height: cell * 0.22
+            )
+            context.fill(Path(line1), with: .color(codeColor))
+            let line2 = CGRect(
+                x: 4.5 * cell, y: 1.25 * cell,
+                width: cell * 2.4, height: cell * 0.22
+            )
+            context.fill(Path(line2), with: .color(codeColor))
+
+            // Growing line (cycles length every ~0.5s for "typing" feel).
+            let growth = step
+            let growWidth = cell * (0.6 + Double(growth) * 0.5)
+            let line3 = CGRect(
+                x: 4.5 * cell, y: 1.8 * cell,
+                width: growWidth, height: cell * 0.22
+            )
+            context.fill(Path(line3), with: .color(codeColor))
+
+            // Blinking cursor at the end of the growing line.
+            let cursorOn = step % 2 == 0
+            if cursorOn {
+                let cursor = CGRect(
+                    x: 4.5 * cell + growWidth + cell * 0.1, y: 1.75 * cell,
+                    width: cell * 0.25, height: cell * 0.32
                 )
-                context.fill(Path(screen), with: .color(Color(white: 0.14)))
+                context.fill(Path(cursor), with: .color(orange))
+            }
 
-                // Inner bezel.
-                let bezel = CGRect(
-                    x: 4.3 * cell, y: 0.3 * cell,
-                    width: 3.4 * cell, height: 3.4 * cell
+            // Keyboard base, thicker (1.3 cells) so it reads as a deck.
+            let kbd = CGRect(
+                x: 0, y: 4 * cell,
+                width: 8 * cell, height: cell * 1.3
+            )
+            context.fill(Path(kbd), with: .color(Color(white: 0.32)))
+
+            // Key-dot texture on the keyboard (6 small dots in a row).
+            for idx in 0..<6 {
+                let dot = CGRect(
+                    x: cell * (0.6 + Double(idx) * 1.2), y: cell * 4.55,
+                    width: cell * 0.5, height: cell * 0.25
                 )
-                context.fill(Path(bezel), with: .color(Color(white: 0.08)))
-
-                // Code lines — 2 static + 1 growing line with cursor.
-                let line1 = CGRect(
-                    x: 4.5 * cell, y: 0.7 * cell,
-                    width: cell * 1.8, height: cell * 0.22
-                )
-                context.fill(Path(line1), with: .color(codeColor))
-                let line2 = CGRect(
-                    x: 4.5 * cell, y: 1.25 * cell,
-                    width: cell * 2.4, height: cell * 0.22
-                )
-                context.fill(Path(line2), with: .color(codeColor))
-
-                // Growing line (cycles length every ~0.5s for "typing" feel).
-                let growth = Int(ctx.date.timeIntervalSinceReferenceDate * 2) % 4
-                let growWidth = cell * (0.6 + Double(growth) * 0.5)
-                let line3 = CGRect(
-                    x: 4.5 * cell, y: 1.8 * cell,
-                    width: growWidth, height: cell * 0.22
-                )
-                context.fill(Path(line3), with: .color(codeColor))
-
-                // Blinking cursor at the end of the growing line.
-                let cursorOn = Int(ctx.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
-                if cursorOn {
-                    let cursor = CGRect(
-                        x: 4.5 * cell + growWidth + cell * 0.1, y: 1.75 * cell,
-                        width: cell * 0.25, height: cell * 0.32
-                    )
-                    context.fill(Path(cursor), with: .color(orange))
-                }
-
-                // Keyboard base — thicker (1.3 cells) so it reads as a deck.
-                let kbd = CGRect(
-                    x: 0, y: 4 * cell,
-                    width: 8 * cell, height: cell * 1.3
-                )
-                context.fill(Path(kbd), with: .color(Color(white: 0.32)))
-
-                // Key-dot texture on the keyboard (6 small dots in a row).
-                for idx in 0..<6 {
-                    let dot = CGRect(
-                        x: cell * (0.6 + Double(idx) * 1.2), y: cell * 4.55,
-                        width: cell * 0.5, height: cell * 0.25
-                    )
-                    context.fill(Path(dot), with: .color(Color(white: 0.5)))
-                }
+                context.fill(Path(dot), with: .color(Color(white: 0.5)))
             }
         }
-        .frame(width: 8 * cell, height: 5.3 * cell)
     }
 }

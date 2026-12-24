@@ -14,47 +14,6 @@ public enum TranscriptReader {
         }
     }
 
-    /// Sums `output_tokens` across every assistant entry in the file.
-    /// Used by the token-milestone celebration: every 50K crossed fires
-    /// the pet's celebrate animation.
-    ///
-    /// Streams the file line-by-line via FileHandle to avoid loading
-    /// 100s of MB into memory for long-running sessions.
-    public static func cumulativeOutputTokens(at path: String) throws -> Int {
-        let url = URL(fileURLWithPath: path)
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        var total = 0
-        var leftover = Data()
-        while autoreleasepool(invoking: {
-            let chunk = handle.readData(ofLength: 1 << 20)  // 1 MB per pass
-            guard !chunk.isEmpty else { return false }
-            var buffer = leftover
-            buffer.append(chunk)
-            leftover.removeAll(keepingCapacity: true)
-
-            var cursor = buffer.startIndex
-            while let newline = buffer[cursor...].firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: cursor..<newline)
-                cursor = buffer.index(after: newline)
-                if let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                   entry["type"] as? String == "assistant",
-                   let message = entry["message"] as? [String: Any],
-                   let usage = message["usage"] as? [String: Any],
-                   let out = usage["output_tokens"] as? Int {
-                    total += out
-                }
-            }
-            // Save partial trailing line for the next chunk.
-            if cursor < buffer.endIndex {
-                leftover = buffer.subdata(in: cursor..<buffer.endIndex)
-            }
-            return true
-        }) {}
-        return total
-    }
-
     /// Full turn rendering for the expand state. Includes:
     ///   - assistant text blocks (verbatim)
     ///   - thinking blocks (with a `[thinking]` header so it's clearly

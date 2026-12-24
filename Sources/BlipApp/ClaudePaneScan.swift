@@ -1,10 +1,11 @@
-// Scans tmux + `ps` for tmux panes currently running a Claude Code CLI
-// process. Joins the two by TTY:
-//   ps -eo pid,tty,command   → which pids are on which TTY
-//   tmux list-panes -a ...   → which tmux panes own which TTY (+ cwd)
-// Intersection = panes with Claude running, including their pid.
+// Finds the tmux panes currently running a Claude Code CLI process:
+//   tmux list-panes -a ...   → every pane with its TTY and cwd
+//   proc_listpids + sysctl   → the processes on that TTY
+// Asking the kernel about those few TTYs is far cheaper than running
+// `ps -e`, which reads the arguments of every process on the Mac.
 // Entries seeded from this are keyed by "tmux:%<paneId>" until real
 // hook events arrive with the actual session id.
+import Darwin
 import Foundation
 import BlipCore
 
@@ -41,37 +42,63 @@ enum ClaudePaneScan {
     /// individually via the hook events they fire. Surfacing the
     /// dashboard as a row would just double-count.
     static func claudePanes() -> [Pane] {
-        let claudeByTty = runningClaudeByTty()
-        guard !claudeByTty.isEmpty else { return [] }
-        return tmuxPanes().compactMap { p in
-            guard let info = claudeByTty[p.ptyPath] else { return nil }
+        tmuxPanes().compactMap { p in
+            guard let info = runningClaude(onTty: p.ptyPath) else { return nil }
             if info.role == .agentView { return nil }
             return Pane(paneId: p.paneId, pid: info.pid, cwd: p.cwd, role: info.role)
         }
     }
 
-    /// Map from `/dev/ttys…` → (pid, role) of the `claude` CLI process
-    /// on that TTY. Matches both `~/.local/bin/claude …` and bare
-    /// `claude …` invocations; tags `claude agents` as `.agentView`.
-    private static func runningClaudeByTty() -> [String: (pid: Int, role: Role)] {
-        guard let psOut = runCommand("/bin/ps", ["-eo", "pid,tty,command"]) else { return [:] }
-        var result: [String: (pid: Int, role: Role)] = [:]
-        var first = true
-        for line in psOut.split(separator: "\n", omittingEmptySubsequences: true) {
-            if first { first = false; continue }  // skip header
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            // Columns: pid, tty, command (command may contain spaces).
-            let parts = trimmed.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard parts.count == 3,
-                  let pid = Int(parts[0])
-            else { continue }
-            let tty = String(parts[1])
-            let cmd = String(parts[2])
-            if tty == "?" || tty.isEmpty { continue }
-            guard looksLikeClaude(command: cmd) else { continue }
-            result["/dev/\(tty)"] = (pid, detectRole(command: cmd))
+    /// The `claude` CLI process on a `/dev/ttys…`, if any. Matches both
+    /// `~/.local/bin/claude …` and bare `claude …` invocations; tags
+    /// `claude agents` as `.agentView`. The newest pid wins.
+    private static func runningClaude(onTty path: String) -> (pid: Int, role: Role)? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        var pids = [pid_t](repeating: 0, count: 256)
+        let bytes = proc_listpids(
+            UInt32(PROC_TTY_ONLY), UInt32(bitPattern: info.st_rdev),
+            &pids, Int32(pids.count * MemoryLayout<pid_t>.size)
+        )
+        guard bytes > 0 else { return nil }
+        for pid in pids.prefix(Int(bytes) / MemoryLayout<pid_t>.size).sorted(by: >) where pid > 0 {
+            if let command = commandLine(of: pid) ?? psCommandLine(of: pid), looksLikeClaude(command: command) {
+                return (Int(pid), detectRole(command: command))
+            }
         }
-        return result
+        return nil
+    }
+
+    /// For processes of another user (`sudo claude`), whose arguments
+    /// only `ps` may read.
+    private static func psCommandLine(of pid: pid_t) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-o", "command=", "-p", String(pid)]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let line = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
+
+    /// The process's arguments joined by spaces, as `ps` prints them.
+    /// Nil for another user's process.
+    static func commandLine(of pid: pid_t) -> String? {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
+        // Layout: argc, executable path, NUL padding, then argc strings.
+        let argc = buffer.withUnsafeBytes { Int($0.load(as: Int32.self)) }
+        var rest = buffer[4..<size]
+        rest = rest.drop { $0 != 0 }.drop { $0 == 0 }
+        let args = rest.split(separator: 0, maxSplits: argc, omittingEmptySubsequences: false).prefix(argc)
+        return args.map { String(decoding: $0, as: UTF8.self) }.joined(separator: " ")
     }
 
     private static func looksLikeClaude(command: String) -> Bool {
@@ -130,29 +157,5 @@ enum ClaudePaneScan {
             ))
         }
         return panes
-    }
-
-    private static func runCommand(_ exec: String, _ args: [String]) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: exec)
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-        } catch {
-            return nil
-        }
-        // Drain stdout BEFORE waitUntilExit. macOS pipe buffer is ~64KB;
-        // `ps -eo pid,tty,command` on a busy system easily exceeds that
-        // (~83KB here with many bun plugin workers), and ps blocks on
-        // write when the buffer fills, deadlocking waitUntilExit.
-        // readDataToEndOfFile returns when ps closes stdout on exit,
-        // draining the pipe as it goes.
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 }

@@ -58,8 +58,14 @@ final class AppModel: ObservableObject {
     /// subscription's initial emission (which can be false on launch).
     private var lastAnyWorkingTrack: Bool = false
     init() {
-        sessionsSubscription = sessions.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // Every tool call in every session touches `entries`, and only
+        // the open list shows them. `activeIds` drives the pet and badge.
+        sessionsSubscription = Publishers.Merge(
+            sessions.$activeIds.map { _ in true },
+            sessions.$entries.map { [weak self] _ in self?.state == .sessions }
+        )
+        .filter { $0 }
+        .sink { [weak self] _ in self?.objectWillChange.send() }
         workingTransitionSubscription = sessions.$activeIds
             .map { !$0.isEmpty }
             .removeDuplicates()

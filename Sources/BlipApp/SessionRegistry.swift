@@ -83,6 +83,10 @@ final class SessionRegistry: ObservableObject {
     /// label instead of flashing the folder name.
     private var chosenNames: [String: String] = [:]
 
+    /// Fallback labels by cwd. Finding the repo runs `git`, too costly
+    /// to repeat for every unnamed session on every tick.
+    private var folderTags: [String: String] = [:]
+
     /// Two pings within this window are considered concurrent and stack.
     /// Bumped from 5s to 30s so a natural back-and-forth between
     /// sessions (send prompt here, watch notch, switch to other tmux,
@@ -500,7 +504,7 @@ final class SessionRegistry: ObservableObject {
 
     /// Recompute every entry's display tag from scratch, then break
     /// any residual ties by appending a cwd-basename disambiguator.
-    /// Labels use the priority chain in `canonicalTag(...)`:
+    /// Labels use this priority chain:
     ///   1. pane role override (e.g. "agents")
     ///   2. name the user gave the session (`--name`, `/rename`)
     ///   3. agents-supplied session name (from per-job state.json)
@@ -514,17 +518,15 @@ final class SessionRegistry: ObservableObject {
         fileByPid: [Int: SessionFile],
         agentsNames: [String: String]
     ) {
+        let cwds = Set(entries.map(\.cwd))
+        folderTags = folderTags.filter { cwds.contains($0.key) }
         for idx in entries.indices {
             let e = entries[idx]
             let paneRoleTag: String? = e.tmuxPane.flatMap { paneById[$0]?.displayTag }
             // Go through the pid where there is one: a scan placeholder
             // has no sessionId to look up yet.
             let chosenName = e.pid.flatMap { fileByPid[$0]?.chosenName } ?? chosenNames[e.id]
-            let tag = Self.canonicalTag(
-                cwd: e.cwd,
-                paneRoleTag: paneRoleTag,
-                sessionName: chosenName ?? agentsNames[e.id]
-            )
+            let tag = paneRoleTag ?? chosenName ?? agentsNames[e.id] ?? folderTag(cwd: e.cwd)
             if entries[idx].sessionTag != tag {
                 entries[idx].sessionTag = tag
             }
@@ -550,16 +552,27 @@ final class SessionRegistry: ObservableObject {
         }
     }
 
-    /// Tag resolution for the per-tick relabel pass; the priority
-    /// chain itself is documented on `relabel`.
-    nonisolated static func canonicalTag(cwd: String, paneRoleTag: String?, sessionName: String?) -> String {
-        if let paneRoleTag, !paneRoleTag.isEmpty { return paneRoleTag }
-        if let sessionName, !sessionName.isEmpty { return sessionName }
-        if let root = repoRoot(forCwd: cwd) {
-            let name = (root as NSString).lastPathComponent
-            if !name.isEmpty { return name }
+    private func folderTag(cwd: String) -> String {
+        if let known = folderTags[cwd] { return known }
+        // Only a found repo is remembered, so a later `git init` or a
+        // failed `git` run corrects itself.
+        guard Self.isInsideRepo(cwd),
+              let repo = Self.repoRoot(forCwd: cwd).map({ ($0 as NSString).lastPathComponent }),
+              !repo.isEmpty
+        else { return Self.composeSessionTag(cwd: cwd) }
+        folderTags[cwd] = repo
+        return repo
+    }
+
+    /// Looks for `.git` in the folder and its parents, which spares
+    /// folders outside any repo a `git` launch on every tick.
+    nonisolated static func isInsideRepo(_ cwd: String) -> Bool {
+        var dir = URL(fileURLWithPath: cwd).standardizedFileURL
+        while true {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) { return true }
+            if dir.path == "/" { return false }
+            dir.deleteLastPathComponent()
         }
-        return composeSessionTag(cwd: cwd)
     }
 
     /// Resolves the enclosing git repository's working-tree root for a
@@ -593,7 +606,8 @@ final class SessionRegistry: ObservableObject {
         let raw = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !raw.isEmpty else { return nil }
-        // --git-common-dir can return a relative path (e.g. ".git").
+        // --git-common-dir can return a relative path (e.g. ".git", or
+        // "../.git" from a subfolder).
         // Resolve against cwd so the parent-dir extraction is sound.
         let absolute: String
         if raw.hasPrefix("/") {
@@ -601,7 +615,7 @@ final class SessionRegistry: ObservableObject {
         } else {
             absolute = (cwd as NSString).appendingPathComponent(raw)
         }
-        let parent = (absolute as NSString).deletingLastPathComponent
+        let parent = ((absolute as NSString).standardizingPath as NSString).deletingLastPathComponent
         return parent.isEmpty ? nil : parent
     }
 

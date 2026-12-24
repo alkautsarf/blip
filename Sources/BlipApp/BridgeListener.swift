@@ -9,6 +9,7 @@ import BlipCore
 final class BridgeListener {
     private let model: AppModel
     private var server: BridgeServer?
+    private let tokenCounter = TokenCounter()
 
     init(model: AppModel) { self.model = model }
 
@@ -93,6 +94,7 @@ final class BridgeListener {
 
     private func handleStop(_ event: StopHookEvent) {
         let model = self.model
+        let tokenCounter = self.tokenCounter
         Task.detached(priority: .userInitiated) {
             // Prefer Claude's authoritative `last_assistant_message` — no
             // race with transcript flush. Fall back to tail-read for
@@ -116,11 +118,10 @@ final class BridgeListener {
                 model.apply(stop: event, lastText: lastText, outputTokens: 0, suppressed: suppressed)
             }
 
-            // Phase 2: cumulative tokens for milestone celebration.
-            // Streams the whole file — slow on huge transcripts but
-            // doesn't gate the UI update.
+            // Phase 2: token count for the milestone celebration.
+            // Doesn't gate the UI update.
             let t2 = Date()
-            let outputTokens = (try? TranscriptReader.cumulativeOutputTokens(at: event.transcriptPath)) ?? 0
+            let outputTokens = (try? await tokenCounter.total(at: event.transcriptPath)) ?? 0
             let tokensMs = Int(Date().timeIntervalSince(t2) * 1000)
             FileHandle.standardError.write(Data(
                 "[BridgeListener] cumulative tokens: \(tokensMs)ms\n".utf8

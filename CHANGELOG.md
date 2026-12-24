@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-24
+
+### Changed
+
+- **Far less CPU.** With 6 working sessions blip and the programs it starts went from about 28% of a core to 1%, and under heavy use from 84% to 2%:
+  - Token counting reads only what a transcript gained since the last turn. It used to reread the whole file after every turn, about 19 seconds of CPU for a 1.7 GB transcript.
+  - Sessions are found by asking the kernel about the tmux TTYs only, instead of running `ps` over every process every 3 seconds.
+  - Each pet pose is drawn once and shown by a plain layer, instead of laying out the whole notch on every frame. The pet also stops while the notch can't be seen.
+  - Tool calls no longer redraw the closed notch, and a repo name is looked up once per folder.
+- The 50K-token celebration counts from when blip first sees a session, so a restart no longer celebrates old work.
+
+### Fixed
+
+- An unnamed session started in a subfolder of a repo was listed as `..` instead of the repo name.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
@@ -226,6 +241,7 @@ After upgrading to 0.4.0: `blip install` once, grant Accessibility to **Blip.app
 - Configurable via `blip config` (display, logLevel, menuBarEnabled, stopFallbackMessage)
 - Homebrew install via `alkautsarf/tap` (head-only strategy)
 
+[0.6.1]: https://github.com/alkautsarf/blip/releases/tag/v0.6.1
 [0.6.0]: https://github.com/alkautsarf/blip/releases/tag/v0.6.0
 [0.5.1]: https://github.com/alkautsarf/blip/releases/tag/v0.5.1
 [0.5.0]: https://github.com/alkautsarf/blip/releases/tag/v0.5.0

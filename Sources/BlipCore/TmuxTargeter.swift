@@ -160,10 +160,14 @@ public enum ClaudeBinary {
 // MARK: - Shell-out + parsing (kept separate so tests can mock either layer)
 
 public enum TmuxShell {
+    /// Direct path, which saves an extra `env` launch on every scan.
+    private static let binary = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+
     public static func run(_ args: [String]) throws -> String {
         let process = Process()
-        process.launchPath = "/usr/bin/env"
-        process.arguments = ["tmux"] + args
+        process.executableURL = URL(fileURLWithPath: binary ?? "/usr/bin/env")
+        process.arguments = (binary == nil ? ["tmux"] : []) + args
 
         // launchd spawns us with a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin)
         // and tmux lives under /opt/homebrew/bin (Apple Silicon) or
